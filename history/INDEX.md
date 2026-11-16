@@ -4,6 +4,7 @@
 
 | 记录 | 状态 | 用户目标 | 当前结果与下一步 |
 | --- | --- | --- | --- |
+| [2026-11-16-002](2026-11-16-002.md) | in_progress | 合并并发布新版本 | 准备v0.7.0，按依赖合并#13／#14后等待正式master同源检查及ARM／Windows安装验证；尚未发布。 |
 | [2026-11-16-001](2026-11-16-001.md) | completed | 源码选区提取target生成Path；Path导出Joint Target弹窗 | [PR #14](https://github.com/ecojust/emulation/pull/14)：1847项单测、13项生产UI、build通过；远端检查已触发，依赖#13，未合并／发布。 |
 | [2026-11-12-001](2026-11-12-001.md) | completed | 其他型号从Path生成程序后出现大量报错；询问选区提取target生成Path | [PR #13](https://github.com/ecojust/emulation/pull/13)：1630项TS＋10项生产UI通过，未合并／发布。11月16日核对当前无选区转Path入口，仅记录能力询问。 |
 | [2026-11-11-002](2026-11-11-002.md) | completed | 发布手机示教器与双主题 | PR #12已合并master／6f47862，v0.6.0公开为latest；172 Rust、1496 TS、64＋8 UI及ARM／Windows实装通过，5项公共资产下载校验一致。 |
