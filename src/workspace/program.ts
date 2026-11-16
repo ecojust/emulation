@@ -107,6 +107,19 @@ export function createProgramPath(program: RobotProgram, name?: string, id: stri
   return { program: update(program, { paths: Object.freeze([...program.paths, path]), nextPathNumber: program.nextPathNumber + 1 }), value: path };
 }
 
+/** Imported targets become one independent Path only after every snapshot is valid. */
+export function createProgramPathFromSnapshots(program: RobotProgram, snapshots: readonly ProgramSnapshot[], name?: string): ProgramChange<ProgramPath> {
+  if (!snapshots.length || snapshots.length > 256) throw new Error('一次提取需包含1至256个目标点。');
+  if (program.paths.length >= 256) throw new Error('项目中的Path数量不能超过256个。');
+  if (program.nextPointNumber + snapshots.length - 1 > 99999) throw new Error('程序点编号已超出P001至P99999范围。');
+  const validated = snapshots.map(snapshot => cloneSnapshot(program.modelId, snapshot));
+  const created = createProgramPath(program, name);
+  let changed = created.program;
+  for (const snapshot of validated) changed = captureProgramPointToPath(changed, created.value.id, snapshot).program;
+  checkTotalPoints(changed);
+  return { program: changed, value: changed.paths.find(path => path.id === created.value.id)! };
+}
+
 /** Append a frozen pose snapshot and its owning Path reference in one commit. */
 export function captureProgramPointToPath(program: RobotProgram, pathId: string, snapshot: ProgramSnapshot, id: string = crypto.randomUUID()): ProgramChange<ProgramPoint> {
   const path = program.paths.find(item => item.id === pathId);

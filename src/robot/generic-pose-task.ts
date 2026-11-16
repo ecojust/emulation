@@ -3,7 +3,8 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 /** One bounded request; native failures never fall back to browser computation. */
 export function runGenericPoseTask<Request, Result>(options: {
   request: Request; signal?: AbortSignal; command: string; cancelCommand: string;
-  workerUrl: URL; timeoutMs: number; validate: (value: unknown, request: Request) => Result;
+  /** Keep the literal new Worker(new URL(...)) at the caller so Vite bundles it. */
+  createWorker: () => Worker; timeoutMs: number; validate: (value: unknown, request: Request) => Result;
 }): Promise<Result> {
   const { request, signal } = options;
   return new Promise((resolve, reject) => {
@@ -29,7 +30,7 @@ export function runGenericPoseTask<Request, Result>(options: {
       return;
     }
     try {
-      worker = new Worker(options.workerUrl, { type: 'module' });
+      worker = options.createWorker();
       worker.onmessage = (event: MessageEvent<{ requestId?: string; result?: unknown; error?: string }>) => {
         if (settled || event.data?.requestId !== requestId) return;
         if (event.data.error) fail(new Error(event.data.error)); else accept(event.data.result);

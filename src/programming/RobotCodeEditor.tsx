@@ -18,6 +18,7 @@ export interface SourceInsertion {
   cursor?: number;
   message?: string;
 }
+export interface SourceSelectionInput { fileId: string; source: string; from: number; to: number }
 export interface RobotCodeEditorProps {
   modelKey: string;
   language: RobotLanguageDefinition;
@@ -42,6 +43,8 @@ export interface RobotCodeEditorProps {
   onExport?: () => void;
   captureDisabledReason?: string | null;
   onInsertCurrent?: (input: { fileId: string; source: string; from: number; to: number }) => SourceInsertion | Promise<SourceInsertion>;
+  extractDisabledReason?: string | null;
+  onExtractTargets?: (input: SourceSelectionInput) => void | Promise<void>;
 }
 
 interface SourceMap { text: string; toRaw: number[]; toView: number[]; separator: string }
@@ -233,8 +236,9 @@ export default function RobotCodeEditor(props: RobotCodeEditorProps) {
   const [collapsed, setCollapsed] = useState(false), [query, setQuery] = useState('');
   const [reference, setReference] = useState<string | null>(null);
   const [notice, setNotice] = useState(''), [inserting, setInserting] = useState(false);
+  const [extracting, setExtracting] = useState(false), [hasSelection, setHasSelection] = useState(false);
   const [dialog, setDialog] = useState<{ kind: 'new' | 'rename' | 'delete'; name: string; fileId?: string; source?: string } | null>(null);
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; selection: SourceSelectionInput | null } | null>(null);
   const activeFile = props.files.find(file => file.id === props.activeFileId) ?? null;
   const pending = Boolean(activeFile && props.pendingFileIds?.includes(activeFile.id));
   const diagnostics = props.files.flatMap(file => (props.pendingFileIds?.includes(file.id) ? [] : props.analysisByFile?.[file.id]?.diagnostics ?? []).map(item => ({ ...item, file })));
@@ -242,6 +246,13 @@ export default function RobotCodeEditor(props: RobotCodeEditorProps) {
   const entries = props.language.entries.filter(entry => !query.trim() || [entry.name, entry.signature, entry.description, entry.category].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
   const referenceEntry = entries.find(entry => entry.name === reference) ?? entries[0];
   const readOnly = Boolean(props.readOnly || !activeFile);
+  const extractDisabled = readOnly || inserting || extracting || !hasSelection || Boolean(props.extractDisabledReason);
+  function selectedSource(): SourceSelectionInput | null {
+    const view = editor.current, fileId = activeId.current;
+    if (!view || !fileId || view.state.selection.ranges.length !== 1 || view.state.selection.main.empty) return null;
+    const selection = view.state.selection.main;
+    return { fileId, source: rawSources.current.get(fileId) ?? '', from: map.current.toRaw[selection.from], to: map.current.toRaw[selection.to] };
+  }
   function rememberReplacement(fileId: string, raw: string) {
     const records = replacementSnapshots.current;
     if (records.some(record => record.fileId === fileId && record.raw === raw)) return;
@@ -343,6 +354,7 @@ export default function RobotCodeEditor(props: RobotCodeEditorProps) {
               externalChange.current = true; update.view.setState(update.startState); externalChange.current = false;
               const position = update.startState.selection.main.head, line = update.startState.doc.lineAt(position);
               setCursor({ line: line.number, column: position - line.from + 1 }); setNotice(rejection);
+              setHasSelection(update.startState.selection.ranges.length === 1 && !update.startState.selection.main.empty);
             });
           }
         }
@@ -350,6 +362,7 @@ export default function RobotCodeEditor(props: RobotCodeEditorProps) {
         if (update.docChanged || update.selectionSet) {
           const position = update.state.selection.main.head, line = update.state.doc.lineAt(position);
           setCursor({ line: line.number, column: position - line.from + 1 });
+          setHasSelection(acceptedState.selection.ranges.length === 1 && !acceptedState.selection.main.empty);
         }
       }),
     ] });
@@ -385,6 +398,7 @@ export default function RobotCodeEditor(props: RobotCodeEditorProps) {
       }
     }
     const position = view.state.selection.main.head, line = view.state.doc.lineAt(position); setCursor({ line: line.number, column: position - line.from + 1 });
+    setHasSelection(view.state.selection.ranges.length === 1 && !view.state.selection.main.empty);
   }, [props.activeFileId, props.files]);
   useEffect(() => { sourceVersion.current++; editor.current?.dispatch({ effects: languageCompartment.current.reconfigure(extensions(props.language)) }); }, [props.language]);
   useEffect(() => { editor.current?.dispatch({ effects: readOnlyCompartment.current.reconfigure([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]) }); }, [readOnly]);
@@ -417,7 +431,7 @@ export default function RobotCodeEditor(props: RobotCodeEditorProps) {
   }
   async function insertCurrent() {
     const view = editor.current, fileId = activeId.current;
-    if (!view || !fileId || !props.onInsertCurrent || readOnly || inserting || props.captureDisabledReason) return;
+    if (!view || !fileId || !props.onInsertCurrent || readOnly || inserting || extracting || props.captureDisabledReason) return;
     const source = rawSources.current.get(fileId) ?? '', selection = view.state.selection.main, originalMap = map.current;
     const version = sourceVersion.current; setInserting(true); setMenu(null);
     try {
@@ -437,6 +451,21 @@ export default function RobotCodeEditor(props: RobotCodeEditorProps) {
       insertedRaw.current = null; setNotice(result.message || '已在源码中插入当前姿态。'); view.focus();
     } catch (error) { insertedRaw.current = null; setNotice(error instanceof Error ? error.message : '姿态插入失败'); }
     finally { setInserting(false); }
+  }
+  async function extractTargets(captured?: SourceSelectionInput | null) {
+    const input = captured ?? selectedSource(), view = editor.current;
+    if (!input || !view || !props.onExtractTargets || readOnly || inserting || extracting || props.extractDisabledReason) return;
+    if (activeId.current !== input.fileId || rawSources.current.get(input.fileId) !== input.source) {
+      setNotice('当前模块已改变，请重新选择要提取的源码。'); setMenu(null); return;
+    }
+    const version = sourceVersion.current;
+    setExtracting(true); setMenu(null); setNotice('正在提取选区目标点…');
+    try {
+      await props.onExtractTargets(input);
+      if (editor.current === view) setNotice(activeId.current !== input.fileId || sourceVersion.current !== version ? '源码已改变，请重新提取目标点。' : '');
+    } catch (error) {
+      if (editor.current === view && activeId.current === input.fileId && sourceVersion.current === version) setNotice(error instanceof Error ? error.message : '目标点提取失败。');
+    } finally { if (editor.current === view) setExtracting(false); }
   }
   function confirmDialog() {
     if (!dialog || props.readOnly) return;
@@ -464,7 +493,8 @@ export default function RobotCodeEditor(props: RobotCodeEditorProps) {
       {props.onExport && <button type="button" disabled={readOnly} onClick={props.onExport}>导出源码</button>}
       {props.onRenameFile && <button type="button" disabled={readOnly} onClick={() => setDialog({ kind: 'rename', name: activeFile?.name ?? '', fileId: activeFile?.id, source: activeFile?.text })}>重命名</button>}
       {props.onRemoveFile && <button type="button" disabled={readOnly} onClick={() => setDialog({ kind: 'delete', name: activeFile?.name ?? '', fileId: activeFile?.id, source: activeFile?.text })}>删除文件</button>}
-      {props.onInsertCurrent && <button type="button" disabled={readOnly || inserting || Boolean(props.captureDisabledReason)} title={props.captureDisabledReason ?? ''} onClick={() => void insertCurrent()}>插入当前姿态</button>}
+      {props.onInsertCurrent && <button type="button" disabled={readOnly || inserting || extracting || Boolean(props.captureDisabledReason)} title={props.captureDisabledReason ?? ''} onClick={() => void insertCurrent()}>插入当前姿态</button>}
+      {props.onExtractTargets && <button type="button" disabled={extractDisabled} title={props.extractDisabledReason || (!hasSelection ? '请选择一个连续的源码区域。' : '')} onClick={() => void extractTargets()}>提取目标点生成 Path</button>}
       <button type="button" disabled={!activeFile} onClick={() => command(openSearchPanel)}>查找</button>
       <button type="button" disabled={readOnly} onClick={() => command(undo)}>撤销</button>
       <button type="button" disabled={readOnly} onClick={() => command(redo)}>重做</button>
@@ -473,7 +503,14 @@ export default function RobotCodeEditor(props: RobotCodeEditorProps) {
     </div>
     {templateParameters > 0 && <div className="robot-code-template-status" role="status" aria-label="模板参数状态">此模板仍有参数待配置，不能直接用于控制器。点击下方“待配置”项可定位。</div>}
     <div className="robot-code-editor-area">
-      <div className="robot-code-surface" ref={host} onContextMenu={event => { if (!activeFile || !props.onInsertCurrent) return; event.preventDefault(); setMenu({ x: Math.max(8, Math.min(event.clientX, window.innerWidth - 210)), y: Math.max(8, Math.min(event.clientY, window.innerHeight - 55)) }); }}/>
+      <div className="robot-code-surface" ref={host} onMouseDownCapture={event => {
+        // A right click opens actions for the existing selection, even when the
+        // pointer lands elsewhere in the editor. Do not let CM collapse it.
+        if (event.button === 2 && selectedSource()) { event.preventDefault(); event.stopPropagation(); }
+      }} onContextMenu={event => {
+        if (!activeFile || !props.onInsertCurrent && !props.onExtractTargets) return;
+        event.preventDefault(); setMenu({ x: Math.max(8, Math.min(event.clientX, window.innerWidth - 230)), y: Math.max(8, Math.min(event.clientY, window.innerHeight - 90)), selection: selectedSource() });
+      }}/>
       {!activeFile && <div className="robot-code-no-file"><strong>{props.files.length ? '从左侧选择一个模块' : '还没有模块文件'}</strong><p>在场景中将 Path 转换成程序，或使用上方按钮新建、导入模块。</p></div>}
     </div>
     <section className={'robot-code-bottom' + (collapsed ? ' is-collapsed' : '')} aria-label="源码辅助面板">
@@ -493,6 +530,9 @@ export default function RobotCodeEditor(props: RobotCodeEditorProps) {
     </section>
     <footer className="robot-code-statusbar"><span role="status" aria-label="源码状态">{notice && notice + ' · '}{props.status || (pending ? '正在检查源码…' : props.dirty ? '源码已修改' : '草稿就绪')}</span><code>{props.language.name} · {cursor.line}:{cursor.column}</code></footer>
     {dialog && <div className="robot-code-dialog-backdrop"><form className="robot-code-dialog" role="dialog" aria-modal="true" aria-label={dialog.kind === 'new' ? '新建源码文件' : dialog.kind === 'rename' ? '重命名源码文件' : '删除源码文件'} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); setDialog(null); } if (event.key === 'Tab') { const elements = [...event.currentTarget.querySelectorAll<HTMLElement>('input:not(:disabled),button:not(:disabled)')]; const first = elements[0], last = elements.at(-1); if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); } else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); } } }} onSubmit={event => { event.preventDefault(); confirmDialog(); }}><h3>{dialog.kind === 'new' ? '新建源码文件' : dialog.kind === 'rename' ? '重命名源码文件' : '删除源码文件'}</h3>{dialog.kind === 'new' || dialog.kind === 'rename' ? <label>文件名称<input autoFocus aria-label="源码文件名称" value={dialog.name} onChange={event => setDialog({ ...dialog, name: event.target.value })}/></label> : <p>将删除草稿文件：<strong>{dialog.name}</strong></p>}<div><button autoFocus={dialog.kind === 'delete'} type="button" onClick={() => setDialog(null)}>取消</button><button type="submit" disabled={Boolean(props.readOnly || (dialog.kind === 'new' || dialog.kind === 'rename') && !dialog.name.trim())}>{dialog.kind === 'delete' ? '删除' : '确定'}</button></div></form></div>}
-    {menu && <div className="robot-code-context-menu" role="menu" aria-label="源码右键菜单" style={{ left: menu.x, top: menu.y }} onPointerDown={event => event.stopPropagation()}><button autoFocus type="button" role="menuitem" disabled={readOnly || inserting || Boolean(props.captureDisabledReason)} onClick={() => void insertCurrent()}>插入当前姿态</button></div>}
+    {menu && <div className="robot-code-context-menu" role="menu" aria-label="源码右键菜单" style={{ left: menu.x, top: menu.y }} onPointerDown={event => event.stopPropagation()}>
+      {props.onInsertCurrent && <button autoFocus type="button" role="menuitem" disabled={readOnly || inserting || extracting || Boolean(props.captureDisabledReason)} onClick={() => void insertCurrent()}>插入当前姿态</button>}
+      {props.onExtractTargets && <button autoFocus={!props.onInsertCurrent} type="button" role="menuitem" disabled={extractDisabled || !menu.selection} title={props.extractDisabledReason ?? ''} onClick={() => void extractTargets(menu.selection)}>提取目标点生成 Path</button>}
+    </div>}
   </section>;
 }
