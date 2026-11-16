@@ -4,7 +4,7 @@
 
 | 记录 | 状态 | 用户目标 | 当前结果与下一步 |
 | --- | --- | --- | --- |
-| [2026-11-16-001](2026-11-16-001.md) | in_progress | 源码选区提取target生成Path；Path导出Joint Target弹窗 | 功能已完成，最终1847项单测、13项生产UI、build通过；正在提交PR，基于PR #13，未合并／发布。 |
+| [2026-11-16-001](2026-11-16-001.md) | completed | 源码选区提取target生成Path；Path导出Joint Target弹窗 | [PR #14](https://github.com/ecojust/emulation/pull/14)：1847项单测、13项生产UI、build通过；远端检查已触发，依赖#13，未合并／发布。 |
 | [2026-11-12-001](2026-11-12-001.md) | completed | 其他型号从Path生成程序后出现大量报错；询问选区提取target生成Path | [PR #13](https://github.com/ecojust/emulation/pull/13)：1630项TS＋10项生产UI通过，未合并／发布。11月16日核对当前无选区转Path入口，仅记录能力询问。 |
 | [2026-11-11-002](2026-11-11-002.md) | completed | 发布手机示教器与双主题 | PR #12已合并master／6f47862，v0.6.0公开为latest；172 Rust、1496 TS、64＋8 UI及ARM／Windows实装通过，5项公共资产下载校验一致。 |
 | [2026-11-11-001](2026-11-11-001.md) | completed | 独立扫码手机示教器、线／轴摇杆Jog与高对比度双主题 | [PR #12](https://github.com/ecojust/emulation/pull/12)已合并并随v0.6.0发布；正式同源验证及公共下载证据见002，Intel本次未附包。 |
