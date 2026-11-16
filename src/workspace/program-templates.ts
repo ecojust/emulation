@@ -6,6 +6,7 @@ import { composePose, normalizePose } from './frame-graph';
 export type ProgramBrand = 'ABB' | 'FANUC' | 'Yaskawa';
 export interface ProgramProfile {
   readonly modelId: string;
+  readonly modelName: string;
   readonly brand: ProgramBrand;
   readonly language: 'RAPID' | 'LS' | 'INFORM';
   readonly linearInstruction: 'MoveL' | 'L' | 'MOVL';
@@ -50,7 +51,7 @@ for (const model of catalog.models) {
   const brand = model.brand;
   if (brand !== 'ABB' && brand !== 'FANUC' && brand !== 'Yaskawa') continue;
   profiles.set(model.id, Object.freeze({
-    modelId: model.id, brand,
+    modelId: model.id, modelName: model.name, brand,
     language: brand === 'ABB' ? 'RAPID' : brand === 'FANUC' ? 'LS' : 'INFORM',
     linearInstruction: brand === 'ABB' ? 'MoveL' : brand === 'FANUC' ? 'L' : 'MOVL',
     targetType: brand === 'ABB' ? 'robtarget' : brand === 'FANUC' ? 'P 关节位置' : 'C 笛卡尔位置',
@@ -189,7 +190,7 @@ export function renderProgramTemplate(modelId: string, points: readonly ProgramT
   let code: string;
   let unresolvedFields: string[];
   if (profile.brand === 'ABB') {
-    code = `MODULE ${name}\n  ! Simulation template; validate motion before controller export.\n${declarations.split('\n').filter(Boolean).map(line => `  ${line}`).join('\n')}\n  PROC main()\n    ConfL \\On;\n${motions.map(line => `    ${line}`).join('\n')}\n  ENDPROC\nENDMODULE`;
+    code = `MODULE ${name}\n  ! Robot model: ${profile.modelName} (${profile.modelId})\n  ! Simulation template; validate motion before controller export.\n${declarations.split('\n').filter(Boolean).map(line => `  ${line}`).join('\n')}\n  PROC main()\n    ConfL \\On;\n${motions.map(line => `    ${line}`).join('\n')}\n  ENDPROC\nENDMODULE`;
     if (frames) {
       const declarations = [
         '! Tool load is an uncalibrated simulation placeholder; set before controller use.',

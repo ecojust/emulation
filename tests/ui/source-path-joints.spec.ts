@@ -211,6 +211,10 @@ for (const model of [
       expect(Math.max(...rows[index].joints.map((value, axis) => Math.abs(value - expected[axis])))).toBeLessThan(0.2);
     }
     if (model.brand === 'ABB') {
+      const reach = model.id.endsWith('0.475') ? '0.475' : '0.58';
+      const modelComment = `! Robot model: ABB IRB 1100-4/${reach} (${model.id})`;
+      expect(text.startsWith(modelComment + '\n')).toBe(true);
+      expect(generated).toContain(modelComment);
       expect(text.match(/^CONST jointtarget J_P\d+ :=/gm)).toHaveLength(2);
       expect(text).toContain('[9E9,9E9,9E9,9E9,9E9,9E9]');
     } else if (model.brand === 'FANUC') {

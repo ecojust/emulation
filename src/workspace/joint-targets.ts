@@ -18,7 +18,7 @@ const numberText = (value: number) => String(Number(value.toFixed(6)));
 
 /** Format a verified snapshot; callers must resolve stale Path joints against the current scene first. */
 export function formatJointTargets(modelId: string, input: readonly JointTargetPoint[]): JointTargetExport {
-  const { brand } = getProgramProfile(modelId);
+  const { brand, modelName } = getProgramProfile(modelId);
   if (!Array.isArray(input) || !input.length || input.length > MAX_POINTS) throw new Error(`Joint Target 需要 1 至 ${MAX_POINTS} 个已求解路径点。`);
   const identifiers = new Set<number>();
   const points = Object.freeze(Array.from(input).map(point => {
@@ -33,8 +33,8 @@ export function formatJointTargets(modelId: string, input: readonly JointTargetP
   }));
   if (brand === 'ABB') return Object.freeze({
     brand, points, formatLabel: 'ABB RAPID · jointtarget',
-    text: points.map(point => `CONST jointtarget J_${point.pointName} := [[${point.joints.map(numberText).join(',')}],[9E9,9E9,9E9,9E9,9E9,9E9]];`).join('\n'),
-    notice: '六轴角度单位为度，未配置外轴。这里只生成 jointtarget 数据；未执行 MoveAbsJ 路径或控制器验收。',
+    text: `! Robot model: ${modelName} (${modelId})\n` + points.map(point => `CONST jointtarget J_${point.pointName} := [[${point.joints.map(numberText).join(',')}],[9E9,9E9,9E9,9E9,9E9,9E9]];`).join('\n'),
+    notice: `按 ${modelName} 的标称几何求解，请与 RobotStudio 的完整型号及臂展核对。六轴角度单位为度，未配置外轴。这里只生成 jointtarget 数据；未执行 MoveAbsJ 路径或控制器验收。`,
   });
   if (brand === 'FANUC') return Object.freeze({
     brand, points, formatLabel: 'FANUC LS · 关节位置记录',
