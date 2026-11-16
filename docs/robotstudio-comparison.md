@@ -36,12 +36,16 @@ DiagBack := CalcRobT(DiagCalcJoints, tool0\WObj:=wobj0);
 DiagEmuPose := CalcRobT(DiagEmuJoints, tool0\WObj:=wobj0);
 ```
 
-请直接复制变量`DiagCalcJoints`、`DiagBack`、`DiagEmuPose`的完整文本，避免OCR重新破坏数字。具体判读：
+运行结束后会提示 `Saved: HOME:/irb1100-roundtrip.txt`。在RobotStudio的控制器文件浏览／文件传输中打开`HOME`目录，取出`irb1100-roundtrip.txt`即可，不需要逐个复制变量。这里的`HOME:`是虚拟控制器的系统目录，不是电脑用户的主目录；每次运行会覆盖这个专用诊断文件。
+
+文本逐字段记录`DiagInput`、`DiagEmuJoints`、`DiagCalcJoints`、`DiagBack`、`DiagEmuPose`，包括六轴关节、位置、四元数、配置与外轴。采用`字段名=数值`格式，逐个数值先`NumToDnum`再`ValToStr`，避免默认num字符串只有约6位有效数字，也避免完整记录超过RAPID的80字符字符串限制；此格式保留已有数值，不增加计算精度。文件末尾的`status=complete`表示计算与写入已走到末尾；如果例程报错或只留下`status=started`，请同时保留错误文字，文件中的数据可能不完整。错误会关闭文件并继续上报，不会伪装成保存成功。
+
+直接提供这个文本文件或其完整内容即可。具体判读：
 
 - `DiagBack`能贴合`DiagInput`，但`DiagEmuPose`有明显误差：优先查控制器与本软件的模型／校准或坐标处理差异。
 - `DiagBack`自己也偏离目标：先检查控制器逆解近似、实际输入及调用／错误信息，不能只改本软件DH。
 - 若这里结果与先前抄录的J007不同：先核对原始输入、实际调用上下文与文本转写，再比较算法。
 
-依据ABB `3HAC050917-001 Rev AC` 第1198–1203页，`CalcJointT`和`CalcRobT`都考虑工具、工作对象和活动的`ProgDisp`／`EOffs`，涉及校准坐标；`CalcJointT`按目标配置选解，`ConfL`／`ConfJ`不改变其选解原则。该段手册没有给出可据以宣称“0.5 mm为正常求解误差”的保证。诊断模块经本项目RAPID分析器检查，不等于已在RobotStudio运行；需用户返回计算结果才能继续定因。
+依据ABB `3HAC050917-001 Rev AC` 第1198–1203页，`CalcJointT`和`CalcRobT`都考虑工具、工作对象和活动的`ProgDisp`／`EOffs`，涉及校准坐标；`CalcJointT`按目标配置选解，`ConfL`／`ConfJ`不改变其选解原则。该段手册没有给出可据以宣称“0.5 mm为正常求解误差”的保证。文件读写及数值转换依据同一手册第154、503–506、1098–1100、1384、1603–1604页。诊断模块经本项目RAPID分析器检查，不等于已在RobotStudio运行；需用户返回计算结果才能继续定因。
 
 ABB Joint Target文本和新生成的RAPID模块附带完整型号注释，用于记录数据来源，不改变目标数据。
