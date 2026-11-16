@@ -426,7 +426,9 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
         (done, total) => { if (operation && currentSourceOperation(operation)) setJointPreparation({ pathName: path.name, done, total }); });
       if (operation.controller.signal.aborted || !currentSourceOperation(operation) || sceneContextRef.current !== capturedContext) throw new Error('场景或路径已改变，请重新导出Joint Target。');
       setJointExport({ pathName: path.name, result: formatJointTargets(activeModelId, joints), contextKey: capturedContext });
-      setMessage('已按当前坐标与工具核对关节目标；原Path保持不变，尚未验证连接运动。');
+      setMessage(context.robot.kind === 'abb'
+        ? '已按 RAPID 导出数值重新求解并复核 robconf；原 Path 保持不变，尚未验证连接运动。'
+        : '已按当前坐标与工具核对关节目标；原Path保持不变，尚未验证连接运动。');
     } catch (error) {
       if (!operation || currentSourceOperation(operation)) setMessage(error instanceof Error ? error.message : 'Joint Target转换失败。');
     } finally { if (operation) finishSourceOperation(operation); setJointPreparation(null); }

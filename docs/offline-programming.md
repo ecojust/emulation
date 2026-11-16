@@ -36,9 +36,9 @@ ABB运动前的运行时坐标偏移、不透明例程调用和无法静态确�
 
 ## Path 的 Joint Target
 
-右键Path选择“导出 Joint Target”。按照当前基座、工具和Path变换复核每点记录关节；有效记录保持原分支，已失效的记录通过当前型号的原生端点逆解重新求解。全部成功才显示六轴表及文本，复制失败可全选手动复制；过程不覆盖原Path，也不验证连接运动或碰撞。未求解或已过期的表面Path不能导出。
+右键Path选择“导出 Joint Target”。按照当前基座、工具和Path变换复核每点。ABB按与RAPID模板相同的目标、工具和参考坐标数值重新调用原生逆解，保留原robconf及完整关节转数，并检查最终文本按控制器num表示后仍符合配置；舍入跨配置边界时明确报错，不吸附轴角。其他品牌继续复核记录关节，缓存失效时重新求解。全部成功才显示六轴表及文本，复制失败可全选手动复制；过程不覆盖原Path，也不验证连接运动或碰撞。未求解或已过期的表面Path不能导出。
 
-ABB输出`CONST jointtarget`和未使用外轴`9E9`；FANUC输出`/POS`六轴角及未配置UF／UT；Yaskawa输出标注`controllerReady:false`的仿真轴角JSON，不能冒充缺少脉冲比例的JBI作业。弹窗显示的是目标数据，不等于控制器标定或程序验收。
+ABB输出`CONST jointtarget`和未使用外轴`9E9`；FANUC输出`/POS`六轴角及未配置UF／UT；Yaskawa输出标注`controllerReady:false`的仿真轴角JSON，不能冒充缺少脉冲比例的JBI作业。弹窗显示的是目标数据，不等于控制器标定或程序验收；与已有模块核对时须使用相同目标数值、robconf、工具和参考坐标。数值处理及P007控制器对照见[精度说明](robotstudio-comparison.md)。
 
 ## 语言范围
 

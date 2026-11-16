@@ -86,13 +86,12 @@ describe('selected source targets resolved to independent world Path snapshots',
         expect(fk(context, point.joints).configuration).toEqual(point.configuration);
         expectPose(expectedWorld(context, point.joints), point.pose);
       }
-      // A subsequent Joint Target export keeps the FK-verified corrected axes;
-      // neither the original source points nor the imported snapshots are changed.
+      // Source extraction remains tolerant of the rounded boundary. Precision
+      // export must not claim the snapped axes solve that exact RAPID target.
       const imported = resolved.map((point, index) => ({ ...points[index], ...point })), original = structuredClone(imported);
       vi.mocked(inspectEndpoint).mockClear();
-      const exported = await resolvePathJointTargets(imported, identityPose(), context);
-      expect(exported.map(point => point.joints)).toEqual(imported.map(point => point.joints));
-      expect(inspectEndpoint).not.toHaveBeenCalled();
+      await expect(resolvePathJointTargets(imported, identityPose(), context)).rejects.toThrow('P002：RAPID 目标数值没有满足原 robconf 的精确逆解');
+      expect(inspectEndpoint).toHaveBeenCalledTimes(2);
       expect(imported).toEqual(original);
       expect(points.map(point => point.joints)).toEqual([[0, 20, -30, 0, 40, 0], [5, 20, -30, 0, 40, 0]]);
     });
@@ -258,11 +257,15 @@ describe('selected source targets resolved to independent world Path snapshots',
 });
 
 describe('Path Joint Target export against current frames', () => {
-  it('preserves a valid cached ABB branch and full-turn axes without calling IK', async () => {
+  it('re-solves serialized ABB targets while preserving the branch and full-turn axes', async () => {
     const context = abbContext(), joints: JointAngles = [15, 25, -35, 20, 45, 340], pathFrame = composePose(base, reference), point = pathPoint(context, joints, pathFrame);
     const original = structuredClone(point), result = await resolvePathJointTargets([point], pathFrame, context);
-    expect(result).toEqual([{ pointName: 'P001', joints }]);
-    expect(inspectEndpoint).not.toHaveBeenCalled();
+    expect(result[0].pointName).toBe('P001');
+    expect(result[0].joints).not.toEqual(joints);
+    expect(result[0].joints[5]).toBeCloseTo(340, 3);
+    expect(fk(context, result[0].joints).configuration).toEqual(point.configuration);
+    expect(inspectEndpoint).toHaveBeenCalledTimes(1);
+    expectPose(fk(context, result[0].joints).pose, vi.mocked(inspectEndpoint).mock.calls[0][0].pose, 1e-6, 1e-5);
     result[0].joints[5] = -20;
     expect(point).toEqual(original);
   });
@@ -334,9 +337,9 @@ describe('Path Joint Target export against current frames', () => {
     expect(inspectEndpoint).not.toHaveBeenCalled();
   });
 
-  it('honors cancellation even for cached poses and never returns the completed prefix', async () => {
+  it('honors cancellation during ABB re-solving and never returns the completed prefix', async () => {
     const context = abbContext(), point = pathPoint(context, abbJoints), controller = new AbortController();
     await expect(resolvePathJointTargets([point, { ...point, pointName: 'P002' }], identityPose(), context, controller.signal, done => { if (done === 1) controller.abort(); })).rejects.toMatchObject({ name: 'AbortError' });
-    expect(inspectEndpoint).not.toHaveBeenCalled();
+    expect(inspectEndpoint).toHaveBeenCalledTimes(1);
   });
 });

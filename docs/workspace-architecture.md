@@ -33,7 +33,7 @@
 
 `src/workspace/useWorkspace.ts`管理活动视图、左栏折叠、危险区草稿和机器人／基座／关节轴／法兰／参考坐标系／工具／工件／禁入区／路径／目标点选择。`program.ts`与`useProgram.ts`管理项目机器人的Path、唯一归属的点快照及revision，数据仍带型号校验；`ProgramPanel.tsx`只承载源码工作区，`ModuleList.tsx`显示和选择当前型号的文件。`program-templates.ts`按目录固定品牌映射点表示，`path-module.ts`将指定Path生成独立模块，`program-runner.ts`规划所选Path的完整运行序列并按时间取样。`App.tsx`持有当前机器人、异步端点／网格检查、Path运行状态和动画时钟，把同一份对象数据传给树、属性和场景。
 
-源码选区提取由`target-extraction.worker.ts`和各品牌静态解析器处理，保留原始UTF-16范围；`SourcePathDialog`只在变换明确后提交请求。`target-resolution.ts`经当前型号端点逆解及FK核对世界TCP／配置，`createProgramPathFromSnapshots`全部成功后一次提交新Path。请求绑定源码、场景和型号修订，取消或过期不产生半成品。Path的Joint Target弹窗复用目标求解层，重新核对缓存关节与当前坐标变换，格式化由`joint-targets.ts`负责；这些操作不更新原源码，也不执行源码控制流。
+源码选区提取由`target-extraction.worker.ts`和各品牌静态解析器处理，保留原始UTF-16范围；`SourcePathDialog`只在变换明确后提交请求。`target-resolution.ts`经当前型号端点逆解及FK核对世界TCP／配置，`createProgramPathFromSnapshots`全部成功后一次提交新Path。请求绑定源码、场景和型号修订，取消或过期不产生半成品。Path的Joint Target弹窗复用目标求解层；ABB通过`abb-rapid-values.ts`共享模板数值序列化，按RAPID num表示重新调用原生IK并检查最终关节文本，其他品牌重新核对缓存与当前坐标变换。格式化由`joint-targets.ts`负责；这些操作不更新原源码，也不执行源码控制流。
 
 `src/programming/useDocuments.ts`及`storage.ts`管理每型号多文件、原文／保存基线与本地草稿；`RobotCodeEditor.tsx`管理CodeMirror状态和原文换行到显示位置的映射。`useSourceAnalysis.ts`按型号／语言版本／sourceRevision调度独立Worker，元数据保存不会触发重复分析；旧结果、取消及线程失败不会冒充当前检查通过。源码尚无解释器，程序页不提供源码运行入口；源码编辑或选中文件不会改变Path点，也不能借用Path轨迹冒充源码执行。
 

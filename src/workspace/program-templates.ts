@@ -1,4 +1,5 @@
 import catalog from '../catalog/catalog.json';
+import { serializeAbbPose } from '../robot/abb-rapid-values';
 import { normalizeOrientation } from '../robot/rapid';
 import type { JointAngles, Pose, Quaternion, RobConf } from '../robot/types';
 import { composePose, normalizePose } from './frame-graph';
@@ -115,7 +116,8 @@ export function formatProgramPoint(modelId: string, point: ProgramTemplatePoint)
   const profile = getProgramProfile(modelId), ordinal = validatePoint(profile, point);
   const speed = numeric(point.speedMmPerSecond);
   if (profile.brand === 'ABB') {
-    const target = `[[${tuple(point.pose.position)}],[${tuple(normalizeOrientation(point.pose.orientation), 9)}],[${tuple(point.configuration!)}],[9E9,9E9,9E9,9E9,9E9,9E9]]`;
+    const pose = serializeAbbPose(point.pose, 3).literal;
+    const target = `${pose.slice(0, -1)},[${tuple(point.configuration!)}],[9E9,9E9,9E9,9E9,9E9,9E9]]`;
     return {
       reference: point.pointName, targetType: profile.targetType,
       instruction: `MoveL ${point.pointName}, [${speed},500,5000,1000], fine, tool0\\WObj:=wobj0;`,
@@ -147,7 +149,7 @@ function checkedContext(context?: ProgramTemplateContext): ProgramTemplateContex
   const identity = (pose: Pose) => pose.position.every(n => n === 0) && pose.orientation.slice(1).every(n => n === 0);
   return identity(value.toolPose) && identity(value.referencePose) ? null : value;
 }
-const poseLiteral = (pose: Pose) => `[[${tuple(pose.position, 6)}],[${tuple(pose.orientation, 9)}]]`;
+const poseLiteral = (pose: Pose) => serializeAbbPose(pose, 6).literal;
 /** LS/INFORM comments have 32-character bodies; retain values across continuation comments. */
 function commentLines(text: string): string[] {
   const lines: string[] = [];

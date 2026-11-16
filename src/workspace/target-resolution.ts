@@ -1,5 +1,6 @@
 import type { ExtractedSourceTarget, SourceTargetExtraction, SourceTransform } from '../programming/target-extraction-types';
 import { SOURCE_TARGET_LIMIT } from '../programming/target-extraction-types';
+import { serializeAbbJoints, serializeAbbPose } from '../robot/abb-rapid-values';
 import { getConfiguration } from '../robot/configuration';
 import { inspectEndpoint } from '../robot/endpoint-inspection';
 import { inspectGenericEndpoint } from '../robot/generic-endpoint';
@@ -10,7 +11,7 @@ import { getRobotModel } from '../robot/model';
 import { normalizeOrientation } from '../robot/rapid';
 import type { GenericChain } from '../robot/generic-motion-types';
 import type { JointAngles, Pose, RobConf, RobotId } from '../robot/types';
-import { composePose, inversePose, relativePose } from './frame-graph';
+import { composePose, inversePose, normalizePose, relativePose } from './frame-graph';
 import { getProgramProfile } from './program-templates';
 import type { ProgramPoint, ProgramSnapshot } from './program';
 
@@ -81,6 +82,49 @@ function samePose(a: Pose, b: Pose, positionTolerance: number, orientationTolera
 }
 function endpointMatches(context: TargetResolutionContext, a: Pose, b: Pose): boolean {
   return context.robot.kind === 'abb' ? samePose(a, b, IK_TOLERANCES.positionMm, IK_TOLERANCES.orientationDeg) : samePose(a, b, 0.001001, 0.00058);
+}
+
+/** Stable at sub-microdegree angles, where acos(dot) loses useful precision. */
+function precisePoseMatches(a: Pose, b: Pose, positionTolerance: number, orientationTolerance: number): boolean {
+  const qa = normalizeOrientation(a.orientation), qb = normalizeOrientation(b.orientation);
+  const sign = qa.reduce((sum, value, i) => sum + value * qb[i], 0) < 0 ? -1 : 1;
+  const angle = 4 * Math.atan2(Math.hypot(...qa.map((value, i) => value - sign * qb[i])), Math.hypot(...qa.map((value, i) => value + sign * qb[i]))) * 180 / Math.PI;
+  return Math.hypot(...a.position.map((value, i) => value - b.position[i])) <= positionTolerance && angle <= orientationTolerance;
+}
+
+/**
+ * Solve the actual generated RAPID values, not a nearby cached teaching pose.
+ * Desktop inspectEndpoint uses Rust; failures must not fall back to reference IK.
+ * Exact configuration is required, including the full turns of axes 1/4/6.
+ */
+async function solveAbbExportTarget(context: TargetResolutionContext, targetInBase: Pose, controllerTool: Pose, seedJoints: JointAngles, configuration: RobConf, signal?: AbortSignal): Promise<JointAngles> {
+  if (context.robot.kind !== 'abb') throw new Error('RAPID 精度转换需要 ABB 机器人。');
+  abortIfNeeded(signal);
+  const flange = composePose(targetInBase, inversePose(controllerTool));
+  const candidates = await inspectEndpoint({ modelId: context.robot.modelId, pose: flange, seedJoints }, signal);
+  abortIfNeeded(signal);
+  const eligible: { joints: JointAngles; distance: number }[] = [];
+  let representationFailure = false;
+  for (const candidate of candidates) {
+    const joints = checkedJoints(context, candidate.joints), actual = forward(context, joints);
+    if (!sameConfiguration(actual.configuration, configuration)) continue;
+    // Analytic IK must close on the serialized target, without boundary snapping.
+    if (!precisePoseMatches(composePose(actual.pose, controllerTool), targetInBase, 1e-6, 1e-6)) throw new Error('RAPID 目标逆解未通过高精度正运动学复核。');
+    // Check the numbers that will actually load into RAPID num, not only doubles.
+    // The small extra budget accounts for six-decimal text plus float32 joints;
+    // it does not relax the solver or permit a different robconf.
+    const stored = forward(context, serializeAbbJoints(joints).controllerJoints);
+    if (!sameConfiguration(stored.configuration, configuration)
+      || !precisePoseMatches(composePose(stored.pose, controllerTool), targetInBase, 0.001, 0.0001)) {
+      representationFailure = true; continue;
+    }
+    eligible.push({ joints, distance: jointDistance(joints, seedJoints) });
+  }
+  eligible.sort((a, b) => a.distance - b.distance);
+  if (!eligible.length) throw new Error(representationFailure
+    ? 'Joint Target 数值舍入后无法保持 robconf 或目标精度，请调整点位后重新导出。'
+    : 'RAPID 目标数值没有满足原 robconf 的精确逆解，请检查点位、坐标系和工具；不会自动修改配置或轴角。');
+  return [...eligible[0].joints];
 }
 function resolveTransform(transform: SourceTransform, overrides: Readonly<Record<string, Pose>>, label: string): Pose {
   if (!transform || typeof transform.name !== 'string' || !transform.name.trim()) throw new Error(`${label}信息无效。`);
@@ -200,16 +244,25 @@ export async function resolveExtractedTargets(extraction: SourceTargetExtraction
   return result;
 }
 
-/** Export verified joints for the current target transforms; never rewrites stored Path snapshots. */
+/** ABB solves serialized RAPID targets; generic exports retain verified caches. Neither rewrites Path snapshots. */
 export async function resolvePathJointTargets(points: readonly ProgramPoint[], pathWorldPose: Pose, rawContext: TargetResolutionContext, signal?: AbortSignal, onProgress?: TargetResolutionProgress): Promise<ResolvedPathJointTarget[]> {
   abortIfNeeded(signal);
   const context = snapshotContext(rawContext), frame = checkedPose(pathWorldPose, 'Path 世界坐标系');
   if (!Array.isArray(points) || !points.length || points.length > 4096) throw new Error('Joint Target 导出需要 1 至 4096 个已求解的路径点。');
+  // Match program-templates: SimFrame is relative to the robot base, SimTool
+  // is relative to the flange. Quantize each RAPID literal BEFORE composition.
+  // Use the same normalization sequence as createPathModule/checkedContext;
+  // all copies are made synchronously, before an async solve can observe edits.
+  const abbReference = context.robot.kind === 'abb' ? serializeAbbPose(normalizePose(relativePose(rawContext.basePose, pathWorldPose)), 6).controllerPose : null;
+  const abbTool = context.robot.kind === 'abb' ? serializeAbbPose(normalizePose(rawContext.toolPose), 6).controllerPose : null;
   const targets = points.map(point => {
     if (!point || typeof point.pointName !== 'string' || !point.pointName.trim()) throw new Error('Path 点名称无效。');
     const configuration = checkedConfiguration(point.configuration, context.robot.kind === 'abb');
     if (context.robot.kind === 'abb' && configuration === null) throw new Error('ABB Path 点缺少有效 robconf。');
-    return { name: point.pointName, joints: checkedJoints(context, point.joints), configuration, pose: checkedPose(composePose(frame, checkedPose(point.pose, 'Path 目标位姿')), '目标世界位姿') };
+    const localPose = checkedPose(point.pose, 'Path 目标位姿');
+    return { name: point.pointName, joints: checkedJoints(context, point.joints), configuration,
+      pose: checkedPose(composePose(frame, localPose), '目标世界位姿'),
+      abbTarget: abbReference ? composePose(abbReference, serializeAbbPose(point.pose, 3).controllerPose) : null };
   });
   const result: ResolvedPathJointTarget[] = [];
   let seed = [...context.seedJoints] as JointAngles;
@@ -217,9 +270,14 @@ export async function resolvePathJointTargets(points: readonly ProgramPoint[], p
   for (const target of targets) {
     abortIfNeeded(signal);
     try {
-      const actual = forward(context, target.joints);
-      const cached = endpointMatches(context, worldTcp(context, actual.pose), target.pose) && sameConfiguration(actual.configuration, target.configuration);
-      const joints = cached ? [...target.joints] as JointAngles : (await solveWorldTarget(context, target.pose, seed, target.configuration, signal)).joints;
+      let joints: JointAngles;
+      if (target.abbTarget && abbTool) {
+        joints = await solveAbbExportTarget(context, target.abbTarget, abbTool, result.length ? seed : target.joints, target.configuration!, signal);
+      } else {
+        const actual = forward(context, target.joints);
+        const cached = endpointMatches(context, worldTcp(context, actual.pose), target.pose) && sameConfiguration(actual.configuration, target.configuration);
+        joints = cached ? [...target.joints] as JointAngles : (await solveWorldTarget(context, target.pose, seed, target.configuration, signal)).joints;
+      }
       abortIfNeeded(signal);
       result.push({ pointName: target.name, joints }); seed = [...joints]; onProgress?.(result.length, targets.length);
     } catch (error) {

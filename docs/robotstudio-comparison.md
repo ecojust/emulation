@@ -1,6 +1,6 @@
 # IRB1100-4/0.58 与 RobotStudio 的同型号精度对照
 
-用户已确认两端使用相同型号，RobotStudio直接使用 `CalcJointT`、`tool0`、`wobj0`，基座在原点。本文只分析同型号下的关节小数差异；原始26个目标点和Emulation关节保存在[对照输入](../tests/fixtures/robotstudio-path-sample.txt)。DH、逆解容差和源目标位姿未作调整。
+用户已确认两端使用相同型号，RobotStudio直接使用 `CalcJointT`、`tool0`、`wobj0`，基座在原点。本文记录同型号下的关节小数差异与RAPID导出一致性改进；原始26个目标点和Emulation关节保存在[对照输入](../tests/fixtures/robotstudio-path-sample.txt)。DH、逆解容差和源目标位姿未作调整。
 
 ## 已返回的P007往返结果
 
@@ -24,6 +24,21 @@
 本次结论限于P007静态正逆解。它不替代其余点、点间MoveL、起始关节与整条控制器路径的验证；如果还有实际运行错误，应以具体运动段和控制器错误另行核对。
 
 `tests/robotstudio-roundtrip.test.ts`将这份控制器输出作为独立基准，验证完整字段、两份相同关节输入的FK及实际输入的IK，并实际调用Rust诊断程序。仅覆盖本次同型号P007，不改变产品求解容差。构建`core-cli`并设置`EMULATION_NATIVE_CORE`后，可运行 `npm test -- tests/robotstudio-roundtrip.test.ts` 复查。
+
+## Joint Target 导出的一致性改进
+
+ABB Path 导出现在针对**实际 RAPID 数值重新调用原生逆解**，不再把误差在0.01 mm／0.001°以内的旧关节缓存直接作为导出结果。核心解析逆解、DH和通用运动容差不变。
+
+- 与模块生成共享数值序列化：目标XYZ保留3位小数、四元数9位，工具／参考坐标XYZ保留6位。各字面量先按RAPID `num` 转为float32，再组合参考坐标、TCP和工具逆变换；世界基座只用于计算基座相对参考坐标，不重复施加。
+- 按原始robconf筛选原生候选，保留完整关节转数；缓存仅能作为选解种子。源Path、源码与项目本体姿态不被改写。其他品牌保持各自原有转换语义。
+- 双精度候选必须通过0.000001 mm／0.000001°的FK复核；最终六位小数关节按float32加载后还须满足限位、相同robconf以及0.001 mm／0.0001°的表示误差上限。后一上限仅容纳导出数值表示误差，不修改IK精度，实际P007误差远小于该上限。
+- 精确目标无指定配置解，或关节文本舍入跨越配置边界时，整个导出失败并指出点名；不会吸附轴角或更换robconf。源码提取原有的近边界兼容行为不因此变成精确控制器逆解保证；导出会独立重新验证。
+
+使用同一份P007日志，经过实际 `resolvePathJointTargets → Rust inspect_endpoint → formatJointTargets` 流程，最终Joint文本加载为float32后，与已记录 `CalcJointT` 的最大单轴差为 **0.0000076293945°**，旧缓存为0.0000648498535°，该样本改善约8.5倍。最终导出关节经Rust FK相对控制器实际目标的残差约 **0.00000847428 mm／0.000000837564°**。这是对用户已有控制器日志的离线对照；新的导出关节尚未再次在RobotStudio执行，不承诺逐位相同或其他点均有同样改善。
+
+`tests/abb-joint-export.test.ts`调用真实Rust并验证最终文本、工具／参考坐标、完整转数、配置边界、取消和原生失败；`tests/abb-rapid-values.test.ts`检查共享序列化。复查时先构建core-cli，再设置`EMULATION_NATIVE_CORE`运行这些测试。
+
+此处的对应关系是**同一目标字面量、robconf、工具与参考坐标**。既有模块是独立源码；变换后的Path生成模块时可能经运动规划选择另一配置，必须核对该模块实际robconf，不能只凭点名推定与旧模块一致。源提取仍保留用户源码精度，重新从Path生成RAPID时采用上述输出精度。个体校准、活动ProgDisp／EOffs和完整MoveL验收仍需在控制器侧核对。
 
 ## 早期粘贴数据的观察（P007残差未复现）
 
