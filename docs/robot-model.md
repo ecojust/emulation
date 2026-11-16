@@ -73,4 +73,4 @@ ABB 的下载地址可能更新文档修订版；核对时请先确认版本，�
 
 模型复现的是公开标称几何及关节规则；离散 MoveL 检查不包含碰撞、驱动动力学或个体校准，也不等同于 RobotStudio／真实控制器的验收。
 
-两种臂展的同一TCP目标会得到不同关节值和配置。用户提供的26点实际对照、差异及复查步骤见 [RobotStudio 对照记录](robotstudio-comparison.md)。
+IRB1100-4/0.58与RobotStudio在同型号下的关节小数差异、样本分析及正逆解往返检查见 [RobotStudio 对照记录](robotstudio-comparison.md)。

@@ -4,7 +4,7 @@
 
 | 记录 | 状态 | 用户目标 | 当前结果与下一步 |
 | --- | --- | --- | --- |
-| [2026-11-16-003](2026-11-16-003.md) | blocked | RobotStudio关节目标及同型号小数差异 | [PR #15](https://github.com/ecojust/emulation/pull/15)：用户已统一型号／tool0／wobj0并确认CalcJointT；17点最大角差0.113675°、标称FK残差0.078–0.760 mm，已备无运动往返诊断，待控制器结果。 |
+| [2026-11-16-003](2026-11-16-003.md) | blocked | RobotStudio同型号小数差异；清理首次型号诊断 | [PR #15](https://github.com/ecojust/emulation/pull/15)：已按要求移除首次型号诊断，218项检查通过；同型号17点分析及无运动往返模块保留，待控制器计算结果。 |
 | [2026-11-16-002](2026-11-16-002.md) | completed | 合并并发布新版本 | #13／#14已合并master／4ac115e，v0.7.0公开为latest；172 Rust、1847 TS、75＋19 UI及ARM／Windows实装通过，5项公共资产校验一致。 |
 | [2026-11-16-001](2026-11-16-001.md) | completed | 源码选区提取target生成Path；Path导出Joint Target弹窗 | [PR #14](https://github.com/ecojust/emulation/pull/14)已合并并随v0.7.0发布；正式同源验证与公共下载证据见002。 |
 | [2026-11-12-001](2026-11-12-001.md) | completed | 其他型号从Path生成程序后出现大量报错；询问选区提取target生成Path | [PR #13](https://github.com/ecojust/emulation/pull/13)已合并并随v0.7.0发布；后续选区提取能力见11月16日001，正式发布验证见002。 |
