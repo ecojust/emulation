@@ -19,9 +19,9 @@
 
 正式安装包见 [最新 Release](https://github.com/ecojust/emulation/releases/latest)。每个平台附带源提交、CPU 架构和 SHA-256 清单；发布流程先检查同一源码提交的完整测试与实际安装结果，再校验上传文件。
 
-**v0.7.0 下载：** [macOS M系列](https://github.com/ecojust/emulation/releases/download/v0.7.0/Emulation_0.7.0_aarch64.dmg) · [Windows x64](https://github.com/ecojust/emulation/releases/download/v0.7.0/Emulation_0.7.0_x64-setup.exe) · [更新说明与校验文件](https://github.com/ecojust/emulation/releases/tag/v0.7.0)。本版新增程序选区生成独立 Path，以及 Path 的 Joint Target 关节弹窗和复制；同时修复 FANUC／Yaskawa 模板诊断、ABB 舍入象限边界及 URDF 求解线程打包。
+**v0.7.1 下载：** [macOS M系列](https://github.com/ecojust/emulation/releases/download/v0.7.1/Emulation_0.7.1_aarch64.dmg) · [Windows x64](https://github.com/ecojust/emulation/releases/download/v0.7.1/Emulation_0.7.1_x64-setup.exe) · [更新说明与校验文件](https://github.com/ecojust/emulation/releases/tag/v0.7.1)。本版修复 ABB Joint Target 与 RAPID 目标的数值一致性：按最终目标数值重新调用 Rust 逆解，保留 robconf 与完整关节转数，并复核舍入后的配置。精度对照见[RobotStudio 对照说明](docs/robotstudio-comparison.md)。
 
-构建源为[`4ac115e`](https://github.com/ecojust/emulation/commit/4ac115e32ec69cd5bf14decfba660094b1000f42)，已通过[完整检查](https://github.com/ecojust/emulation/actions/runs/43865250089)及[桌面实际安装验证](https://github.com/ecojust/emulation/actions/runs/43865249928)。M系列和Windows安装验收覆盖原生引擎、真实WebView与3D；选区生成Path及Joint Target另通过六型号生产浏览器回归。发布后已下载全部公共资产并核对SHA-256与来源清单；Intel本次未取得完整验收通过的产物，暂未提供该安装包。
+构建源为 [`7de7d85`](https://github.com/ecojust/emulation/commit/7de7d85a2ea1fa16c05c55b07efb8899c71a5de1)，已通过[完整检查](https://github.com/ecojust/emulation/actions/runs/43901602294)及[桌面安装验证](https://github.com/ecojust/emulation/actions/runs/43901602224)。M系列和 Windows 安装验收覆盖原生引擎、WebView 与 3D；Joint Target 另通过真实 Rust 集成及六型号生产浏览器回归。全部公共资产已下载并核对 SHA-256、大小与来源清单。Intel 本次未通过图形验收，未附带该平台安装包。
 
 - macOS 13+：当前提供 Apple Silicon（ARM64）安装包。使用 ad-hoc 完整性签名，未做 Apple Developer ID 公证，首次打开可能需要系统的安全确认。
 - Windows x64：安装程序会检查系统 WebView2 运行时；缺少时由内置引导程序安装，可能需要联网。

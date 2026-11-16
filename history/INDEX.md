@@ -4,8 +4,8 @@
 
 | 记录 | 状态 | 用户目标 | 当前结果与下一步 |
 | --- | --- | --- | --- |
-| [2026-11-16-004](2026-11-16-004.md) | in_progress | 发布新版供用户测试 | PR #15已合并；首候选Check／Windows通过，但ARM两轮容量失败，切换原生macOS26重新同源验收，尚未发布。 |
-| [2026-11-16-003](2026-11-16-003.md) | completed | RobotStudio同型号精度及Joint导出优化 | [PR #15](https://github.com/ecojust/emulation/pull/15)：b7ed544已推送；按最终RAPID数值原生重算，P007最大差0.00000763°；26点／9项专项、1862项全量及8项生产UI通过；未合并／发布。 |
+| [2026-11-16-004](2026-11-16-004.md) | completed | 发布新版供用户测试 | PR #15已合并master，v0.7.1公开为latest（7de7d85）；172 Rust、1865 TS、76＋20 UI及ARM／Windows实装通过，5项公共资产下载校验一致。 |
+| [2026-11-16-003](2026-11-16-003.md) | completed | RobotStudio同型号精度及Joint导出优化 | PR #15已合并并随v0.7.1发布；按最终RAPID数值原生重算，P007最大差0.00000763°，正式同源验证及公共下载证据见004。 |
 | [2026-11-16-002](2026-11-16-002.md) | completed | 合并并发布新版本 | #13／#14已合并master／4ac115e，v0.7.0公开为latest；172 Rust、1847 TS、75＋19 UI及ARM／Windows实装通过，5项公共资产校验一致。 |
 | [2026-11-16-001](2026-11-16-001.md) | completed | 源码选区提取target生成Path；Path导出Joint Target弹窗 | [PR #14](https://github.com/ecojust/emulation/pull/14)已合并并随v0.7.0发布；正式同源验证与公共下载证据见002。 |
 | [2026-11-12-001](2026-11-12-001.md) | completed | 其他型号从Path生成程序后出现大量报错；询问选区提取target生成Path | [PR #13](https://github.com/ecojust/emulation/pull/13)已合并并随v0.7.0发布；后续选区提取能力见11月16日001，正式发布验证见002。 |
