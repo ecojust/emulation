@@ -26,6 +26,12 @@ import { buildGenericCollisionBodies } from './scene/robot-collision-bounds';
 import SceneObjectMenu from './workspace/SceneObjectMenu';
 import ObjectRemovalDialog from './workspace/ObjectRemovalDialog';
 import { createPathModule } from './workspace/path-module';
+import JointTargetsDialog from './workspace/JointTargetsDialog';
+import TargetProgressDialog from './workspace/TargetProgressDialog';
+import { formatJointTargets, type JointTargetExport } from './workspace/joint-targets';
+import { resolveExtractedTargets, resolvePathJointTargets, type TargetResolutionContext } from './workspace/target-resolution';
+import SourcePathDialog, { type SourcePathCreateInput } from './programming/SourcePathDialog';
+import type { SourceTargetExtraction } from './programming/target-extraction-types';
 import { useProgram } from './workspace/useProgram';
 import { useWorkspace, type DangerZoneDraft, type WorkspaceSelection, type WorkspaceView } from './workspace/useWorkspace';
 import { surfacePathDisabledReason, type ProgramPoint, type ProgramSnapshot } from './workspace/program';
@@ -43,7 +49,7 @@ import { useSourceAnalysis } from './programming/useSourceAnalysis';
 import { loadLanguageDefinition } from './programming/registry';
 import { PROGRAM_DIALECTS, getModelProgrammingProfile } from './programming/profiles';
 import type { RobotLanguageDefinition } from './programming/types';
-import type { SourceInsertion } from './programming/RobotCodeEditor';
+import type { SourceInsertion, SourceSelectionInput } from './programming/RobotCodeEditor';
 import { planProgramRun, sampleProgramRun, sampleJointPositioning, ProgramRunError, type PlannedLeg } from './workspace/program-runner';
 import { buildGenericChain } from './robot/generic-motion-chain';
 import { solveGenericMotion } from './robot/generic-motion';
@@ -136,6 +142,9 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
   const sourceLanguagePending = languageState.loadedKey !== languageKey;
   const [sourceBusy, setSourceBusy] = useState(false), [sourceMessage, setSourceMessage] = useState('');
   const sourceOperation = useRef<{ modelId: string; controller?: AbortController } | null>(null);
+  const [sourcePathImport, setSourcePathImport] = useState<{ input: SourceSelectionInput; fileName: string; extraction: SourceTargetExtraction; contextKey: string } | null>(null);
+  const [jointExport, setJointExport] = useState<{ pathName: string; result: JointTargetExport; contextKey: string } | null>(null);
+  const [jointPreparation, setJointPreparation] = useState<{ pathName: string; done: number; total: number } | null>(null);
   const [analysisPaused, setAnalysisPaused] = useState(false);
   const [closeState, setCloseState] = useState<'saving' | 'error' | null>(null);
   const [closeError, setCloseError] = useState('');
@@ -232,6 +241,17 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
   const collisionById = useMemo(() => new Map(collisionView.items.map(item => [item.id, item])), [collisionView.items]);
   const planningContextKey = JSON.stringify([activeModelId, robotPresent, graph.revision, program.revision, zones, displayJoints, speed, surfaces.map(surface => [surface.id, surface.revision, surface.visible])]);
   const sceneContextRef = useRef(planningContextKey); sceneContextRef.current = planningContextKey;
+  const sourceTargetContextKey = JSON.stringify([planningContextKey, documents.project.sourceRevision, documents.project.dialectId, documents.project.activeFileId, activeView]);
+  const sourceTargetContext = useRef(sourceTargetContextKey); sourceTargetContext.current = sourceTargetContextKey;
+  const sourceReferenceOptions = useMemo(() => [
+    { id: 'base', name: '机器人基座', pose: identityPose() },
+    { id: 'world', name: '世界坐标', pose: relativePose(basePose, identityPose()) },
+    ...graph.frames.map(frame => ({ id: 'frame:' + frame.id, name: frame.name, pose: relativePose(basePose, referenceWorldPose(graph, frame.id)) })),
+  ], [graph, basePose]);
+  const sourceToolOptions = useMemo(() => [
+    { id: 'flange', name: '法兰（零偏置）', pose: identityPose() },
+    ...graph.tools.filter(tool => tool.parent.kind === 'flange').map(tool => ({ id: 'tool:' + tool.id, name: tool.name, pose: composePose(tool.localPose, tool.tcpPose) })),
+  ], [graph]);
   const pendantContext = useMemo<{ context: JogContext | null; error: string | null }>(() => {
     try {
       const request = makeGrindingRequest({ targets: [], startJoints: [0, 0, 0, 0, 0, 0], clearanceMm: 0, speedMmPerSecond: 100 });
@@ -243,7 +263,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
     : activeView !== 'scene' ? '请在电脑端切换到场景视图。'
     : homeBusy || closeState !== null ? '正在保存项目，示教已暂停。'
     : executing || sourceBusy || surfaceBusy || jogDragging || jogStatus.pending ? '电脑端正在执行其他操作。'
-    : removeObject || surfaceImportOpen || surfaceUvPathId || planningPathId || surfacePickingPathId || previewSolution ? '请先结束电脑端的编辑或预览操作。'
+    : removeObject || sourcePathImport || jointExport || jointPreparation || surfaceImportOpen || surfaceUvPathId || planningPathId || surfacePickingPathId || previewSolution ? '请先结束电脑端的编辑或预览操作。'
     : poseError || pendantContext.error || (!currentPose ? '当前工具姿态无效。' : null);
   const pendant = usePendant({
     state: { robotName: activeName, modelId: activeModelId, joints: displayJoints, tcp: currentPose, available: !pendantReason, reason: pendantReason },
@@ -345,10 +365,76 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
     return graph.activeToolId ? { ...insertion, message: (insertion.message ?? '') + ' 此处记录机器人基座坐标下的法兰姿态，使用程序默认零偏置工具。' } : insertion;
   }
   function retrySourceAnalysis() { setAnalysisPaused(true); }
+
+  function targetResolutionContext(): TargetResolutionContext {
+    if (!robotPresent || !currentPose || jogDragging || jogStatus.pending || poseError) throw new Error('请先停止Jog并恢复有效的机器人姿态。');
+    const robot: TargetResolutionContext['robot'] = genericModel
+      ? genericChain?.chain ? { kind: 'generic', chain: genericChain.chain } : (() => { throw new Error(genericChain?.error || '当前型号缺少有效运动链。'); })()
+      : { kind: 'abb', modelId };
+    return { robot, basePose, toolPose, seedJoints: [...displayJoints] };
+  }
+  async function extractSourceSelection(input: SourceSelectionInput) {
+    if (!sourceWritable() || executing || !robotPresent) throw new Error('请等待当前操作完成后提取目标点。');
+    targetResolutionContext();
+    const file = documents.files.find(file => file.id === input.fileId);
+    if (!file || file.text !== input.source || documents.project.activeFileId !== input.fileId) throw new Error('当前源码已改变，请重新选择。');
+    const context = sourceTargetContext.current;
+    const operation = { modelId: activeModelId, controller: new AbortController() };
+    sourceOperation.current = operation; setSourceBusy(true); setSourceMessage('正在提取选中的目标点…');
+    clearPreview(); stopJog(); cancelInspections();
+    try {
+      const { extractTargetsInWorker } = await import('./programming/target-extraction-client');
+      const extraction = await extractTargetsInWorker({ brand: profile.brand, selection: { source: input.source, from: input.from, to: input.to, defaultSpeedMmPerSecond: speed } }, operation.controller.signal);
+      if (!currentSourceOperation(operation) || sourceTargetContext.current !== context || documentsRef.current.activeFile?.text !== input.source) throw new Error('源码或场景已改变，请重新提取。');
+      setSourcePathImport({ input: { ...input }, fileName: file.name, extraction, contextKey: context });
+      setSourceMessage('已提取 ' + extraction.targets.length + ' 个目标点，确认坐标与工具后创建Path。');
+    } catch (error) {
+      if (currentSourceOperation(operation)) setSourceMessage(error instanceof Error ? error.message : '目标点提取失败。');
+      throw error;
+    } finally { finishSourceOperation(operation); }
+  }
+  async function createSourcePath(input: SourcePathCreateInput, signal: AbortSignal, onProgress: (done: number, total: number) => void) {
+    const session = sourcePathImport;
+    if (!session || !sourceWritable() || executing || session.contextKey !== sourceTargetContext.current
+      || documentsRef.current.activeFile?.id !== session.input.fileId || documentsRef.current.activeFile.text !== session.input.source) throw new Error('源码或场景已改变，请关闭弹窗并重新提取。');
+    const context = targetResolutionContext(), capturedContext = sourceTargetContext.current;
+    const operation = { modelId: activeModelId, controller: new AbortController() };
+    const abort = () => operation.controller.abort(); signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) abort();
+    sourceOperation.current = operation; setSourceBusy(true); cancelInspections();
+    try {
+      const snapshots = await resolveExtractedTargets(session.extraction, input, context, operation.controller.signal, onProgress);
+      if (signal.aborted || operation.controller.signal.aborted || !currentSourceOperation(operation) || sourceTargetContext.current !== capturedContext) throw new Error('操作已取消或上下文已变化，没有创建Path。');
+      const path = program.createPathFromSnapshots(snapshots, input.name);
+      setSourcePathImport(null); chooseObject({ kind: 'path', id: path.id }); changeWorkspaceView('scene');
+      setMessage(`已创建 ${path.name}，包含 ${snapshots.length} 个目标点。仅检查端点可达性，运行时仍需验证整条路径。`);
+      setSourceMessage(`已从选区创建 ${path.name}；原始源码保持不变。`);
+    } finally { signal.removeEventListener('abort', abort); finishSourceOperation(operation); }
+  }
+  async function exportPathJoints(pathId: string) {
+    const path = program.paths.find(path => path.id === pathId);
+    if (!path || sourceOperation.current || surfaceOperation.current || executionRun.current || closeAttempt.current.busy || homeOperation.current || executing || remoteControl || !robotPresent || !path.pointIds.length) return;
+    const reason = surfaceMotionReason(pathId); if (reason) { setMessage(reason); return; }
+    let operation: { modelId: string; controller: AbortController } | null = null;
+    try {
+      const context = targetResolutionContext(), capturedContext = sceneContextRef.current;
+      const points = program.pointsForPath(pathId);
+      operation = { modelId: activeModelId, controller: new AbortController() };
+      sourceOperation.current = operation; setSourceBusy(true); setObjectMenu(null); stopJog(); cancelInspections();
+      setJointExport(null); setJointPreparation({ pathName: path.name, done: 0, total: points.length });
+      const joints = await resolvePathJointTargets(points, pathWorldPose(graph, pathId), context, operation.controller.signal,
+        (done, total) => { if (operation && currentSourceOperation(operation)) setJointPreparation({ pathName: path.name, done, total }); });
+      if (operation.controller.signal.aborted || !currentSourceOperation(operation) || sceneContextRef.current !== capturedContext) throw new Error('场景或路径已改变，请重新导出Joint Target。');
+      setJointExport({ pathName: path.name, result: formatJointTargets(activeModelId, joints), contextKey: capturedContext });
+      setMessage('已按当前坐标与工具核对关节目标；原Path保持不变，尚未验证连接运动。');
+    } catch (error) {
+      if (!operation || currentSourceOperation(operation)) setMessage(error instanceof Error ? error.message : 'Joint Target转换失败。');
+    } finally { if (operation) finishSourceOperation(operation); setJointPreparation(null); }
+  }
   async function finishNativeClose(discard = false) {
     if (!nativeDesktop || closeAttempt.current.busy) return;
     surfaceOperation.current?.abort(); setSurfaceImportOpen(false); setSurfacePickingPathId(null); setSurfaceUvPathId(null); setSurfacePreview(null);
-    closeAttempt.current.busy = true; stopExecution(false); stopJog(); clearPreview(); cancelInspections(); sourceOperation.current?.controller?.abort(); sourceOperation.current = null; setSourceBusy(false); setPlanningPathId(null); setPlanningPreview(null); setObjectMenu(null); setRemoveObject(null); setCloseState('saving'); setCloseError('');
+    closeAttempt.current.busy = true; stopExecution(false); stopJog(); clearPreview(); cancelInspections(); sourceOperation.current?.controller?.abort(); sourceOperation.current = null; setSourceBusy(false); setSourcePathImport(null); setJointExport(null); setJointPreparation(null); setPlanningPathId(null); setPlanningPreview(null); setObjectMenu(null); setRemoveObject(null); setCloseState('saving'); setCloseError('');
     pendant.closeDialog();
     await pendant.disconnect();
     try {
@@ -375,6 +461,8 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
     onRemoveFile: id => { if (sourceWritable()) documents.removeFile(id); },
     onImportFiles: () => void importSources(), onExport: () => void exportSource(), onSave: () => void saveSourceDraft(),
     onInsertCurrent: insertSourcePose,
+    onExtractTargets: extractSourceSelection,
+    extractDisabledReason: sourceReadOnly || executing ? '请等待当前操作完成。' : !robotPresent ? '请先恢复机器人本体。' : jogDragging || jogStatus.pending || poseError ? '请先停止Jog并恢复有效的机器人姿态。' : null,
     captureDisabledReason: sourceReadOnly ? '请等待当前文件操作完成。' : captureDisabledReason,
     toolbar: <><label className="source-language-select">语言版本<select aria-label="控制器语言版本" value={documents.project.dialectId} disabled={sourceBusy || executing || closeState !== null || !documents.ready} onChange={event => { if (!sourceOperation.current && !executionRun.current && !closeAttempt.current.busy) documents.setDialect(event.target.value); }}>{PROGRAM_DIALECTS.filter(dialect => getModelProgrammingProfile(activeModelId).dialectIds.includes(dialect.id)).map(dialect => <option key={dialect.id} value={dialect.id}>{dialect.name} · {dialect.referenceVersion}</option>)}</select></label>{documents.draftStatus === 'error' && <button type="button" disabled={sourceBusy} onClick={() => void saveSourceDraft()}>重试保存草稿</button>}{languageState.key === languageKey && languageState.error && <button type="button" onClick={() => setLanguageRetry(value => value + 1)}>重试语言加载</button>}</>,
   } : undefined;
@@ -409,6 +497,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
     return () => { cancelled = true; unlisten?.(); };
   }, []);
   useEffect(() => { alive.current = true; return () => { alive.current = false; sourceOperation.current?.controller?.abort(); sourceOperation.current = null; }; }, []);
+  useEffect(() => { if (jointExport && jointExport.contextKey !== planningContextKey) setJointExport(null); }, [jointExport, planningContextKey]);
 
   function collectScene(camera = sceneHandle.current?.camera() ?? initialScene?.camera ?? null, workspaceView = activeView): ProjectScene {
     bodyStates.current[activeModelId] = { robotPresent, joints: [...displayJoints] };
@@ -430,7 +519,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
     const savedView = activeView;
     stopExecution(false); stopJog(); clearPreview(); cancelInspections();
     surfaceOperation.current?.abort(); setSurfaceImportOpen(false); setSurfacePickingPathId(null); setSurfaceUvPathId(null); setSurfacePreview(null);
-    setPlanningPathId(null); setPlanningPreview(null); setObjectMenu(null); setZoneDragging(false);
+    setPlanningPathId(null); setPlanningPreview(null); setSourcePathImport(null); setJointExport(null); setObjectMenu(null); setZoneDragging(false);
     workspace.setActiveView('scene');
     try {
       await pendant.disconnect();
@@ -876,7 +965,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
   useEffect(() => { setEndpointPreview(null); }, [activeModelId, selectedPoint?.id, selectedPoint?.revision, graph.revision]);
   useEffect(() => {
     const controller = new AbortController(); inspectionRun.current?.abort(); inspectionRun.current = controller;
-    if (homeBusy || !robotPresent || !selectedPoint || executing || jogStatus.pending || jogDragging) return () => controller.abort();
+    if (homeBusy || sourceBusy || !robotPresent || !selectedPoint || executing || jogStatus.pending || jogDragging) return () => controller.abort();
     setInspection({ key: pointKey, pending: true, solutions: [], error: '' });
     const pose = worldTcpToBaseFlange(graph, selectedPointWorld!);
     const pending = genericModel
@@ -888,10 +977,10 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
       if (!controller.signal.aborted && inspectionRun.current === controller) setInspection({ key: pointKey, pending: false, solutions: [], error: error instanceof Error ? error.message : '端点检查失败' });
     });
     return () => { controller.abort(); if (inspectionRun.current === controller) inspectionRun.current = null; };
-  }, [homeBusy, robotPresent, pointKey, selectedPoint, selectedPointWorld, graph, genericModel, genericChain, modelId, inspectionRevision, executing, jogStatus.pending, jogDragging]);
+  }, [homeBusy, sourceBusy, robotPresent, pointKey, selectedPoint, selectedPointWorld, graph, genericModel, genericChain, modelId, inspectionRevision, executing, jogStatus.pending, jogDragging]);
   useEffect(() => {
     const controller = new AbortController(); collisionRun.current?.abort(); collisionRun.current = controller;
-    if (homeBusy || !collisionRequest || !zones.some(zone => zone.enabled) || executing || zoneDragging) return () => controller.abort();
+    if (homeBusy || sourceBusy || !collisionRequest || !zones.some(zone => zone.enabled) || executing || zoneDragging) return () => controller.abort();
     setCollisionView({ key: collisionKey, status: 'pending', items: [] });
     const timer = setTimeout(() => {
       const pending = genericModel ? checkGenericCollisions(collisionRequest, controller.signal) : checkCollisions({ ...collisionRequest, modelId }, controller.signal);
@@ -902,7 +991,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
       });
     }, 120);
     return () => { clearTimeout(timer); controller.abort(); if (collisionRun.current === controller) collisionRun.current = null; };
-  }, [homeBusy, collisionRequest, collisionKey, genericModel, modelId, executing, zoneDragging, zones]);
+  }, [homeBusy, sourceBusy, collisionRequest, collisionKey, genericModel, modelId, executing, zoneDragging, zones]);
   useEffect(() => () => { jogController.current?.dispose(); inspectionRun.current?.abort(); collisionRun.current?.abort(); executionRun.current?.controller.abort(); if (executionRun.current) cancelAnimationFrame(executionRun.current.frame); }, []);
   useEffect(() => { setObjectMenu(null); setRemoveObject(null); }, [activeModelId, activeView]);
   useEffect(() => {
@@ -945,7 +1034,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
       <a className="brand" href="./" aria-label="Emulation 首页" onClick={event => { if (onReturnHome) { event.preventDefault(); void returnHome(); } }}><span className="brand-symbol"><Icon name="cube" size={25}/></span><span>emulation<span className="brand-caption">机器人运动仿真</span></span></a>
       <div className="header-divider"/><nav className="project-label project-breadcrumbs" aria-label="项目导航">{onReturnHome && <><button type="button" className="breadcrumb-home return-home-button" aria-label="返回主页" title="返回项目主页" disabled={homeBusy || sourceBusy || closeState !== null} onClick={() => void returnHome()}><Icon name="home" size={14}/><span>主页</span></button><Icon name="chevron-right" size={13} className="breadcrumb-separator"/></>}<span className="project-context" title={project?.name} aria-current="page">{project?.name ?? '运动工作台'}</span></nav>
       <div className="workspace-view-switch" aria-label="工作区视图">{(['scene', 'program'] as const).map(item => <button key={item} type="button" aria-pressed={activeView === item} disabled={executing && item === 'program'} className={activeView === item ? 'selected' : ''} onClick={() => changeWorkspaceView(item)}>{item === 'scene' ? '场景' : '程序'}</button>)}</div>
-      <div className="header-right"><button type="button" className="pendant-launch" data-connected={pendant.connected} onClick={pendant.open} aria-label="示教器"><PendantIcon/><span>示教器</span></button><ThemeToggle/><span className="project-robot-model" aria-label="项目机器人型号" data-model-id={activeModelId} title={activeName}><Icon name="robot" size={15}/><span>{activeName}</span></span><span className="version">v0.6.0</span></div>
+      <div className="header-right"><button type="button" className="pendant-launch" data-connected={pendant.connected} onClick={pendant.open} aria-label="示教器"><PendantIcon/><span>示教器</span></button><ThemeToggle/><span className="project-robot-model" aria-label="项目机器人型号" data-model-id={activeModelId} title={activeName}><Icon name="robot" size={15}/><span>{activeName}</span></span><span className="version">v0.7.0</span></div>
     </header>
     {pendant.dialogOpen && <PairingDialog session={pendant.session} busy={pendant.busy} error={pendant.error} onClose={pendant.closeDialog} onStart={() => void pendant.start()} onStop={() => void pendant.disconnect()}/>}
     <main className="workspace" data-active-view={activeView} data-left-collapsed={leftCollapsed} inert={homeBusy || Boolean(homeError) || closeState !== null || removeObject !== null || pendant.dialogOpen}>
@@ -1062,6 +1151,11 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
           onRetryCodeLoading={() => { if (!documents.ready) void documents.retry(); else setLanguageRetry(value => value + 1); }}/>
       </section>
     </main>
+    {sourcePathImport && closeState === null && <SourcePathDialog fileName={sourcePathImport.fileName} defaultName={sourcePathImport.fileName.replace(/\.[^.]+$/, '').slice(0, 70) + ' 提取'}
+      extraction={sourcePathImport.extraction} contextKey={sourceTargetContextKey} referenceOptions={sourceReferenceOptions} toolOptions={sourceToolOptions}
+      onCreate={createSourcePath} onClose={() => setSourcePathImport(null)}/>}
+    {jointPreparation && closeState === null && <TargetProgressDialog name={jointPreparation.pathName} done={jointPreparation.done} total={jointPreparation.total} onCancel={() => sourceOperation.current?.controller?.abort()}/>}
+    {jointExport && jointExport.contextKey === planningContextKey && closeState === null && <JointTargetsDialog pathName={jointExport.pathName} modelName={activeName} result={jointExport.result} onClose={() => setJointExport(null)}/>}
     {surfaceImportOpen && <SurfaceImportDialog onImport={importSceneSurface} onClose={() => setSurfaceImportOpen(false)}/>}
     {surfaceUvPathId && program.paths.some(path => path.id === surfaceUvPathId) && <SurfaceUvDialog<SurfacePathPlan> key={surfaceUvPathId} pathName={program.paths.find(path => path.id === surfaceUvPathId)!.name} contextKey={planningContextKey} controlCount={program.paths.find(path => path.id === surfaceUvPathId)?.surface?.controlPointIds.length ?? 0}
       onGenerate={generateSurfaceUv} summarize={result => ({ pointCount: result.geometry.points.length, rowCount: result.geometry.rowOffsets.length, lengthMm: result.motion.lengthMm, maxRegularSpacingErrorMm: result.geometry.maxRegularSpacingErrorMm, maxOrientationStepDeg: result.geometry.maxOrientationStepDeg, warnings: ['已完成连续逆解和当前禁入区检查；工具方向随表面法向连续变化。', '边界末段可以短于设定间距。曲面点之间使用直线 MoveL 连接，连接段可能离面；尚未检查与工件的接触碰撞。'] })} onPreview={setSurfacePreview} onApply={applySurfaceUv} onClose={() => { setSurfaceUvPathId(null); setSurfacePreview(null); }}/>}
@@ -1078,6 +1172,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
       { label: '运行', icon: 'play', disabled: Boolean(pathRunDisabledReason(objectMenu.id)), title: pathRunDisabledReason(objectMenu.id) ?? undefined, onSelect: () => void runPath(objectMenu.id) },
       { label: '添加当前点到 Path', icon: 'plus', disabled: Boolean(capturePathReason(objectMenu.id)), title: capturePathReason(objectMenu.id) ?? undefined, onSelect: () => captureToPath(objectMenu.id) },
       { label: '转换为程序', icon: 'code', disabled: moduleGenerationDisabled || !program.paths.find(path => path.id === objectMenu.id)?.pointIds.length || Boolean(surfaceMotionReason(objectMenu.id)), onSelect: () => generatePathModule(objectMenu.id) },
+      { label: '导出 Joint Target', icon: 'joint', disabled: !robotPresent || remoteControl || moduleGenerationDisabled || !program.paths.find(path => path.id === objectMenu.id)?.pointIds.length || Boolean(surfaceMotionReason(objectMenu.id)) || jogDragging || jogStatus.pending, onSelect: () => void exportPathJoints(objectMenu.id) },
       { label: '删除 Path', icon: 'trash', disabled: executing || sourceBusy, onSelect: () => setRemoveObject({ kind: 'path', id: objectMenu.id, modelId: activeModelId }) },
     ] : objectMenu.kind === 'surface-point' ? [
       { label: '移动至此', icon: 'target', disabled: !robotPresent || executing || sourceBusy || jogStatus.pending || jogDragging || !resolvedSurfacePoint(objectMenu.id), title: '定位到已求解的记录姿态；不验证移动路径', onSelect: () => { const point = resolvedSurfacePoint(objectMenu.id); if (point) moveToPoint(point.id); } },

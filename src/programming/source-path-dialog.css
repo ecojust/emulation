@@ -1,0 +1,37 @@
+.source-path-dialog { width:min(960px,calc(100vw - 40px)); max-width:calc(100vw - 40px); max-height:calc(100dvh - 40px); margin:auto; padding:0; border:1px solid var(--border); border-radius:12px; background:var(--surface); color:var(--text); box-shadow:0 20px 70px var(--shadow-color); overflow:hidden }
+.source-path-dialog::backdrop { background:var(--backdrop) }
+.source-path-dialog>form { display:flex; flex-direction:column; max-height:calc(100dvh - 42px); min-height:0 }
+.source-path-dialog header { display:flex; align-items:center; justify-content:space-between; gap:16px; flex:none; padding:17px 20px; border-bottom:1px solid var(--border-subtle) }
+.source-path-dialog header>div { display:flex; align-items:center; gap:8px }
+.source-path-dialog h2 { margin:0; font-size:16px; color:var(--text) }
+.source-path-dialog h3 { margin:0 0 8px; font-size:12px }
+.source-path-dialog button { display:inline-flex; align-items:center; justify-content:center; gap:5px; min-height:31px; padding:6px 11px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text); font-size:11px; cursor:pointer }
+.source-path-dialog button:hover:not(:disabled) { background:var(--surface-hover) }
+.source-path-dialog button:disabled { opacity:.45; cursor:not-allowed }
+.source-path-dialog button:focus-visible,.source-path-dialog input:focus-visible,.source-path-dialog select:focus-visible,.source-path-targets:focus-visible { outline:2px solid var(--focus); outline-offset:2px }
+.source-path-dialog .source-path-close { border-color:transparent; min-width:32px; padding:5px }
+.source-path-body { min-height:0; overflow:auto; overscroll-behavior:contain; padding:16px 20px; font-size:12px; line-height:1.6 }
+.source-path-summary { margin:0 0 12px; color:var(--text-secondary); overflow-wrap:anywhere }
+.source-path-summary strong { color:var(--text) }
+.source-path-field { display:flex; flex-direction:column; gap:6px; min-width:0; margin:9px 0; color:var(--text-secondary); font-size:11px }
+.source-path-field input,.source-path-field select { box-sizing:border-box; width:100%; min-width:0; min-height:32px; padding:6px 9px; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:var(--text); font-family:inherit; font-size:12px }
+.source-path-help { margin:10px 0; color:var(--muted); font-size:11px }
+.source-path-notices { margin:12px 0; padding:9px 11px; border:1px solid var(--warning-border); border-radius:6px; background:var(--warning-soft); color:var(--warning); font-size:11px }
+.source-path-notices p { display:flex; align-items:flex-start; gap:7px; margin:4px 0 }
+.source-path-notices svg { flex:none; margin-top:2px }
+.source-path-mappings { margin:12px 0; padding:12px; border:1px solid var(--border-subtle); border-radius:6px; background:var(--surface-subtle) }
+.source-path-mappings>p { margin:0 0 8px; color:var(--muted); font-size:11px }
+.source-path-joint-mapping { display:flex; align-items:flex-start; gap:8px; margin:12px 0; font-size:11px }
+.source-path-joint-mapping input { flex:none; margin-top:3px; accent-color:var(--accent) }
+.source-path-targets { overflow:auto; max-height:290px; border:1px solid var(--border-subtle); border-radius:6px; overscroll-behavior:contain }
+.source-path-targets table { width:100%; border-collapse:collapse; font-size:10px; text-align:left }
+.source-path-targets thead { position:sticky; top:0; z-index:1; background:var(--surface-subtle); color:var(--text-secondary) }
+.source-path-targets th,.source-path-targets td { padding:8px; border-bottom:1px solid var(--border-subtle); vertical-align:top; white-space:nowrap }
+.source-path-targets th { font-weight:600 }
+.source-path-targets td span { display:block; font-family:ui-monospace,SFMono-Regular,Consolas,monospace }
+.source-path-targets tbody tr:last-child>* { border-bottom:0 }
+.source-path-progress { margin:12px 0 0; color:var(--accent); font-size:11px }
+.source-path-error { margin:12px 0 0; padding:9px 11px; border:1px solid var(--danger-border); border-radius:6px; background:var(--danger-soft); color:var(--danger); font-size:11px; overflow-wrap:anywhere }
+.source-path-dialog footer { display:flex; justify-content:flex-end; gap:8px; flex:none; padding:12px 20px; border-top:1px solid var(--border-subtle) }
+.source-path-dialog .source-path-submit { border-color:var(--accent-border); background:var(--accent-soft); color:var(--accent) }
+@media (max-width:600px) { .source-path-dialog { width:calc(100vw - 20px); max-width:calc(100vw - 20px); max-height:calc(100dvh - 20px) } .source-path-dialog>form { max-height:calc(100dvh - 22px) } .source-path-body { padding:12px } .source-path-dialog header,.source-path-dialog footer { padding:12px } }

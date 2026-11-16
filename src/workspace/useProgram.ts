@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { getProgramProfile } from './program-templates';
 import {
-  captureProgramPointToPath, createProgramPath, createProgramStore, getProgramPathPoints, removeProgramPath,
+  captureProgramPointToPath, createProgramPath, createProgramPathFromSnapshots, createProgramStore, getProgramPathPoints, removeProgramPath,
   removeProgramPoint, renameProgramPath, replaceRobotProgram, replaceProgramPathPoints, updateProgramPoint,
   appendSurfacePathPoints, setSurfacePathControl, removeSurfacePathPoint, clearSurfacePath, createSurfaceUvPath, resolveSurfacePath, invalidateSurfacePaths, invalidateSurfaceSolutions,
   type CreateSurfaceUvOptions,
@@ -33,6 +33,10 @@ export function useProgram(modelId: string | null, initialStore?: ProgramStore) 
     program, points: program?.points ?? NO_POINTS, paths: program?.paths ?? NO_PATHS, revision: program?.revision ?? 0,
     createPath(name?: string): ProgramPath {
       const changed = createProgramPath(active(), name);
+      commit(changed.program); return changed.value;
+    },
+    createPathFromSnapshots(snapshots: readonly ProgramSnapshot[], name?: string): ProgramPath {
+      const changed = createProgramPathFromSnapshots(active(), snapshots, name);
       commit(changed.program); return changed.value;
     },
     captureToPath(pathId: string, snapshot: ProgramSnapshot): ProgramPoint {
