@@ -22,7 +22,7 @@ jobs:
         include:
           # Both macOS targets are built and executed on their native CPU type.
           - name: macOS Apple Silicon
-            runner: macos-15
+            runner: macos-26
             target: aarch64-apple-darwin
             bundles: app,dmg
             artifact: macOS-arm64
