@@ -426,7 +426,9 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
         (done, total) => { if (operation && currentSourceOperation(operation)) setJointPreparation({ pathName: path.name, done, total }); });
       if (operation.controller.signal.aborted || !currentSourceOperation(operation) || sceneContextRef.current !== capturedContext) throw new Error('场景或路径已改变，请重新导出Joint Target。');
       setJointExport({ pathName: path.name, result: formatJointTargets(activeModelId, joints), contextKey: capturedContext });
-      setMessage('已按当前坐标与工具核对关节目标；原Path保持不变，尚未验证连接运动。');
+      setMessage(context.robot.kind === 'abb'
+        ? '已按 RAPID 导出数值重新求解并复核 robconf；原 Path 保持不变，尚未验证连接运动。'
+        : '已按当前坐标与工具核对关节目标；原Path保持不变，尚未验证连接运动。');
     } catch (error) {
       if (!operation || currentSourceOperation(operation)) setMessage(error instanceof Error ? error.message : 'Joint Target转换失败。');
     } finally { if (operation) finishSourceOperation(operation); setJointPreparation(null); }
@@ -1034,7 +1036,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
       <a className="brand" href="./" aria-label="Emulation 首页" onClick={event => { if (onReturnHome) { event.preventDefault(); void returnHome(); } }}><span className="brand-symbol"><Icon name="cube" size={25}/></span><span>emulation<span className="brand-caption">机器人运动仿真</span></span></a>
       <div className="header-divider"/><nav className="project-label project-breadcrumbs" aria-label="项目导航">{onReturnHome && <><button type="button" className="breadcrumb-home return-home-button" aria-label="返回主页" title="返回项目主页" disabled={homeBusy || sourceBusy || closeState !== null} onClick={() => void returnHome()}><Icon name="home" size={14}/><span>主页</span></button><Icon name="chevron-right" size={13} className="breadcrumb-separator"/></>}<span className="project-context" title={project?.name} aria-current="page">{project?.name ?? '运动工作台'}</span></nav>
       <div className="workspace-view-switch" aria-label="工作区视图">{(['scene', 'program'] as const).map(item => <button key={item} type="button" aria-pressed={activeView === item} disabled={executing && item === 'program'} className={activeView === item ? 'selected' : ''} onClick={() => changeWorkspaceView(item)}>{item === 'scene' ? '场景' : '程序'}</button>)}</div>
-      <div className="header-right"><button type="button" className="pendant-launch" data-connected={pendant.connected} onClick={pendant.open} aria-label="示教器"><PendantIcon/><span>示教器</span></button><ThemeToggle/><span className="project-robot-model" aria-label="项目机器人型号" data-model-id={activeModelId} title={activeName}><Icon name="robot" size={15}/><span>{activeName}</span></span><span className="version">v0.7.0</span></div>
+      <div className="header-right"><button type="button" className="pendant-launch" data-connected={pendant.connected} onClick={pendant.open} aria-label="示教器"><PendantIcon/><span>示教器</span></button><ThemeToggle/><span className="project-robot-model" aria-label="项目机器人型号" data-model-id={activeModelId} title={activeName}><Icon name="robot" size={15}/><span>{activeName}</span></span><span className="version">v0.7.1</span></div>
     </header>
     {pendant.dialogOpen && <PairingDialog session={pendant.session} busy={pendant.busy} error={pendant.error} onClose={pendant.closeDialog} onStart={() => void pendant.start()} onStop={() => void pendant.disconnect()}/>}
     <main className="workspace" data-active-view={activeView} data-left-collapsed={leftCollapsed} inert={homeBusy || Boolean(homeError) || closeState !== null || removeObject !== null || pendant.dialogOpen}>

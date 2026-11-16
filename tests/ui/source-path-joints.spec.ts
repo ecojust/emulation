@@ -141,6 +141,13 @@ for (const model of [
     const browserErrors = observeBrowser(page);
     await enterModel(page, model.id, `${model.id} source targets`);
     if (await page.locator('html').getAttribute('data-theme') !== model.theme) await page.getByRole('button', { name: '切换主题', exact: true }).click();
+    if (model.brand === 'ABB') {
+      // Precision export does not snap a rounded target back across a cf boundary.
+      // Keep this successful roundtrip away from zero-degree axis boundaries.
+      await setJoint(page, 1, 15);
+      await setJoint(page, 4, 20);
+      await setJoint(page, 6, -20);
+    }
     const initialJoints = await jointInputs(page);
     const first = await captureCurrent(page);
     const firstPose = await pointPose(page, first);
@@ -154,7 +161,10 @@ for (const model of [
       await expect(codeEditor(page)).toHaveCount(0);
       await openJointExport(page, first.pathId);
       const sceneRows = await exportedRows(page);
-      expect(sceneRows).toEqual([{ name: first.name, joints: initialJoints }, { name: second.name, joints: secondJoints }]);
+      expect(sceneRows.map(row => row.name)).toEqual([first.name, second.name]);
+      for (const [index, expected] of [initialJoints, secondJoints].entries()) {
+        expect(Math.max(...sceneRows[index].joints.map((value, axis) => Math.abs(value - expected[axis])))).toBeLessThan(0.001);
+      }
       expect(await jointText(page).inputValue()).toContain('CONST jointtarget J_P001');
       await jointDialog(page).getByRole('button', { name: '关闭', exact: true }).click();
       await expect(jointDialog(page)).toHaveCount(0);
@@ -208,9 +218,13 @@ for (const model of [
     expect(rows.map(row => row.name)).toEqual(imported.map(item => item.point.name));
     for (const [index, expected] of [initialJoints, secondJoints].entries()) {
       expect(rows[index].joints).toHaveLength(6);
-      expect(Math.max(...rows[index].joints.map((value, axis) => Math.abs(value - expected[axis])))).toBeLessThan(0.2);
+      expect(Math.max(...rows[index].joints.map((value, axis) => Math.abs(value - expected[axis])))).toBeLessThan(model.brand === 'ABB' ? 0.001 : 0.2);
     }
     if (model.brand === 'ABB') {
+      const reach = model.id.endsWith('0.475') ? '0.475' : '0.58';
+      const modelComment = `! Robot model: ABB IRB 1100-4/${reach} (${model.id})`;
+      expect(text.startsWith(modelComment + '\n')).toBe(true);
+      expect(generated).toContain(modelComment);
       expect(text.match(/^CONST jointtarget J_P\d+ :=/gm)).toHaveLength(2);
       expect(text).toContain('[9E9,9E9,9E9,9E9,9E9,9E9]');
     } else if (model.brand === 'FANUC') {
@@ -236,6 +250,20 @@ for (const model of [
     expect(browserErrors).toEqual([]);
   });
 }
+
+test('irb1100 joint export reports rounded configuration boundaries without changing the Path', async ({ page }) => {
+  const browserErrors = observeBrowser(page);
+  await enterModel(page, 'irb1100-4-0.58', 'Joint export configuration boundary');
+  await setJoint(page, 1, 5);
+  const point = await captureCurrent(page);
+  const original = await pathSnapshots(page, point.pathId);
+  const menu = await openPathMenu(page, point.pathId);
+  await menu.getByRole('menuitem', { name: '导出 Joint Target', exact: true }).click();
+  await expect(page.locator('.workspace-message[role="status"]')).toContainText('没有满足原 robconf 的精确逆解');
+  await expect(jointDialog(page)).toHaveCount(0);
+  expect(await pathSnapshots(page, point.pathId)).toEqual(original);
+  expect(browserErrors).toEqual([]);
+});
 
 test('selection extraction cancels without editing, rejects partial and unreachable targets atomically, and preserves repeated motion order', async ({ page }) => {
   const browserErrors = observeBrowser(page);

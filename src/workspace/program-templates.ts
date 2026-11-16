@@ -1,4 +1,5 @@
 import catalog from '../catalog/catalog.json';
+import { serializeAbbPose } from '../robot/abb-rapid-values';
 import { normalizeOrientation } from '../robot/rapid';
 import type { JointAngles, Pose, Quaternion, RobConf } from '../robot/types';
 import { composePose, normalizePose } from './frame-graph';
@@ -6,6 +7,7 @@ import { composePose, normalizePose } from './frame-graph';
 export type ProgramBrand = 'ABB' | 'FANUC' | 'Yaskawa';
 export interface ProgramProfile {
   readonly modelId: string;
+  readonly modelName: string;
   readonly brand: ProgramBrand;
   readonly language: 'RAPID' | 'LS' | 'INFORM';
   readonly linearInstruction: 'MoveL' | 'L' | 'MOVL';
@@ -50,7 +52,7 @@ for (const model of catalog.models) {
   const brand = model.brand;
   if (brand !== 'ABB' && brand !== 'FANUC' && brand !== 'Yaskawa') continue;
   profiles.set(model.id, Object.freeze({
-    modelId: model.id, brand,
+    modelId: model.id, modelName: model.name, brand,
     language: brand === 'ABB' ? 'RAPID' : brand === 'FANUC' ? 'LS' : 'INFORM',
     linearInstruction: brand === 'ABB' ? 'MoveL' : brand === 'FANUC' ? 'L' : 'MOVL',
     targetType: brand === 'ABB' ? 'robtarget' : brand === 'FANUC' ? 'P 关节位置' : 'C 笛卡尔位置',
@@ -114,7 +116,8 @@ export function formatProgramPoint(modelId: string, point: ProgramTemplatePoint)
   const profile = getProgramProfile(modelId), ordinal = validatePoint(profile, point);
   const speed = numeric(point.speedMmPerSecond);
   if (profile.brand === 'ABB') {
-    const target = `[[${tuple(point.pose.position)}],[${tuple(normalizeOrientation(point.pose.orientation), 9)}],[${tuple(point.configuration!)}],[9E9,9E9,9E9,9E9,9E9,9E9]]`;
+    const pose = serializeAbbPose(point.pose, 3).literal;
+    const target = `${pose.slice(0, -1)},[${tuple(point.configuration!)}],[9E9,9E9,9E9,9E9,9E9,9E9]]`;
     return {
       reference: point.pointName, targetType: profile.targetType,
       instruction: `MoveL ${point.pointName}, [${speed},500,5000,1000], fine, tool0\\WObj:=wobj0;`,
@@ -146,7 +149,7 @@ function checkedContext(context?: ProgramTemplateContext): ProgramTemplateContex
   const identity = (pose: Pose) => pose.position.every(n => n === 0) && pose.orientation.slice(1).every(n => n === 0);
   return identity(value.toolPose) && identity(value.referencePose) ? null : value;
 }
-const poseLiteral = (pose: Pose) => `[[${tuple(pose.position, 6)}],[${tuple(pose.orientation, 9)}]]`;
+const poseLiteral = (pose: Pose) => serializeAbbPose(pose, 6).literal;
 /** LS/INFORM comments have 32-character bodies; retain values across continuation comments. */
 function commentLines(text: string): string[] {
   const lines: string[] = [];
@@ -189,7 +192,7 @@ export function renderProgramTemplate(modelId: string, points: readonly ProgramT
   let code: string;
   let unresolvedFields: string[];
   if (profile.brand === 'ABB') {
-    code = `MODULE ${name}\n  ! Simulation template; validate motion before controller export.\n${declarations.split('\n').filter(Boolean).map(line => `  ${line}`).join('\n')}\n  PROC main()\n    ConfL \\On;\n${motions.map(line => `    ${line}`).join('\n')}\n  ENDPROC\nENDMODULE`;
+    code = `MODULE ${name}\n  ! Robot model: ${profile.modelName} (${profile.modelId})\n  ! Simulation template; validate motion before controller export.\n${declarations.split('\n').filter(Boolean).map(line => `  ${line}`).join('\n')}\n  PROC main()\n    ConfL \\On;\n${motions.map(line => `    ${line}`).join('\n')}\n  ENDPROC\nENDMODULE`;
     if (frames) {
       const declarations = [
         '! Tool load is an uncalibrated simulation placeholder; set before controller use.',

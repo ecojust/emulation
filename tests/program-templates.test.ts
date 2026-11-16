@@ -36,6 +36,11 @@ describe('manufacturer-specific simulation templates', () => {
     expect(template.unresolvedFields).toEqual([]);
   });
 
+  it.each(['irb1100-4-0.58', 'irb1100-4-0.475'])('retains the exact robot variant in %s RAPID module comments', modelId => {
+    const modelName = catalog.models.find(model => model.id === modelId)!.name;
+    expect(renderProgramTemplate(modelId, [point(true)]).code).toContain(`! Robot model: ${modelName} (${modelId})`);
+  });
+
   it('uses FANUC joint-defined position records without inventing a Cartesian CONFIG', () => {
     const input = point(), target = formatProgramPoint('fanuc-crx10ia-l', input);
     expect(target.instruction).toBe('L P[1] 123.5mm/sec FINE ;');

@@ -12,7 +12,8 @@ const points = (): JointTargetPoint[] => [
 describe('Path Joint Target snapshots', () => {
   it.each(['irb1100-4-0.475', 'irb1100-4-0.58'])('formats %s as real RAPID jointtarget data in Path order', modelId => {
     const input = points(), result = formatJointTargets(modelId, input);
-    expect(result.text).toBe('CONST jointtarget J_P004 := [[10.123457,-20.25,30.5,40,-50,0],[9E9,9E9,9E9,9E9,9E9,9E9]];\nCONST jointtarget J_P001 := [[-80,70,-60,50,-40,30],[9E9,9E9,9E9,9E9,9E9,9E9]];');
+    const reach = modelId.endsWith('0.475') ? '0.475' : '0.58';
+    expect(result.text).toBe(`! Robot model: ABB IRB 1100-4/${reach} (${modelId})\nCONST jointtarget J_P004 := [[10.123457,-20.25,30.5,40,-50,0],[9E9,9E9,9E9,9E9,9E9,9E9]];\nCONST jointtarget J_P001 := [[-80,70,-60,50,-40,30],[9E9,9E9,9E9,9E9,9E9,9E9]];`);
     const source = `MODULE JOINTS\n${result.text}\nENDMODULE`;
     expect(analyzeRapid(source, '7.21').diagnostics.filter(item => item.severity === 'error')).toEqual([]);
     const declarations = [...result.text.matchAll(/CONST jointtarget (\w+) := (.+);/g)];
@@ -23,6 +24,7 @@ describe('Path Joint Target snapshots', () => {
       expect(external).toEqual(Array(6).fill(9e9));
     }
     expect(result.notice).toContain('未执行 MoveAbsJ');
+    expect(result.notice).toContain(`ABB IRB 1100-4/${reach}`);
     expect(result.text).not.toContain('MoveL');
   });
 
