@@ -1,6 +1,7 @@
 import type { JointAngles, Pose, RobConf } from '../robot/types';
 import { getProgramProfile, PROGRAM_MODEL_IDS } from './program-templates';
 import { SURFACE_PATH_LIMITS, validateSurfacePath, validateSurfacePathSample, validateSurfaceUvSettings, type SurfacePathData, type SurfacePathPoint, type SurfacePathSample, type SurfaceUvSettings } from './surface-path';
+import { constrainTargetLocalZRotation } from './target-rotation';
 
 export interface ProgramSnapshot {
   pose: Pose;
@@ -157,6 +158,38 @@ export function updateProgramPoint(program: RobotProgram, id: string, snapshot: 
   if (owner?.surface?.kind === 'uv' && (!samePose(previous.pose, snapshot.pose, 0) || snapshot.motionRole === 'transfer')) throw new Error('表面路径目标的位置和法向姿态必须保留；只能更新同一目标的候选关节配置。');
   const point: ProgramPoint = Object.freeze({ ...previous, ...cloneSnapshot(program.modelId, snapshot), revision: previous.revision + 1 });
   return { program: update(program, { points: Object.freeze(program.points.map(current => current.id === id ? point : current)) }), value: point };
+}
+
+/**
+ * Explicit target-roll editing is separate from previewing alternate joint solutions.
+ * The caller must validate the new joints by FK/limits and the current frame/mesh context.
+ * Updating an endpoint does not certify the neighboring motion segments; running the
+ * Path plans them again. A UV target keeps its anchor and exact tool-Z direction.
+ */
+export function rotateProgramPointLocalZ(program: RobotProgram, id: string, expectedRevision: number, snapshot: ProgramSnapshot): ProgramChange<ProgramPoint> {
+  const previous = program.points.find(point => point.id === id);
+  if (!previous) throw new Error('目标点已不存在，请重新选择。');
+  if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || previous.revision !== expectedRevision
+    || !Number.isSafeInteger(previous.revision + 1)) throw new Error('目标点已改变，不能保存过期的旋转结果。');
+  const owner = program.paths.find(path => path.id === previous.pathId);
+  if (!owner || !owner.pointIds.includes(id)) throw new Error('目标点所属 Path 已改变，请重新选择。');
+  assertProgramPathReady(owner, { paths: program.paths });
+  if (owner.surface) assertSurfacePathProgram(owner, program.points, program.paths);
+  const pose = constrainTargetLocalZRotation(previous.pose, snapshot?.pose);
+  const point: ProgramPoint = Object.freeze({ ...previous, ...cloneSnapshot(program.modelId, {
+    ...snapshot, pose, speedMmPerSecond: previous.speedMmPerSecond, motionRole: previous.motionRole,
+  }), revision: previous.revision + 1 });
+  let paths = program.paths;
+  if (owner.surface?.kind === 'uv') {
+    const surface = owner.surface, index = owner.pointIds.indexOf(id), revision = surface.revision + 1;
+    // Both representations must change together so saving/exporting never observes
+    // a rotated robot target paired with an obsolete surface target orientation.
+    const changedSurface = validateSurfacePath({ ...surface, revision, resolvedRevision: revision,
+      points: surface.points.map((sample, offset) => offset === index ? { ...sample, pose: point.pose } : sample) });
+    paths = Object.freeze(program.paths.map(path => path.id === owner.id
+      ? pathObject(path.id, path.name, path.pointIds, path.planning, changedSurface) : path));
+  }
+  return { program: update(program, { points: Object.freeze(program.points.map(current => current.id === id ? point : current)), paths }), value: point };
 }
 
 export function removeProgramPoint(program: RobotProgram, id: string): RobotProgram {

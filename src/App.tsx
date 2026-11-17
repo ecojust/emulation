@@ -8,6 +8,8 @@ import type { JogContext } from './pendant/motion';
 import './catalog/catalog.css';
 import RobotInspector from './workspace/RobotInspector';
 import TargetInspector from './workspace/TargetInspector';
+import { constrainTargetLocalZRotation, rotateTargetLocalZ } from './workspace/target-rotation';
+import { resolveTargetLocalZRotation } from './workspace/target-rotation-resolution';
 import ProgramPanel, { type ProgramCodeWorkspace } from './workspace/ProgramPanel';
 import ModuleList from './workspace/ModuleList';
 import SceneObjectTree, { type SceneTreeMenu } from './workspace/SceneObjectTree';
@@ -78,6 +80,7 @@ type View = 'iso' | 'front' | 'top';
 type CollisionStatus = 'pending' | 'hit' | 'uncertain' | 'clear' | 'error' | 'off';
 interface CollisionView { key: string; status: 'pending' | 'ready' | 'error'; items: CollisionResult[]; error?: string }
 interface ExecutionStatus { pathId?: string; phase: 'idle' | 'planning' | 'running' | 'positioning' | 'error' | 'complete'; message: string; pointId: string | null; line: number; cycle: number }
+interface TargetRotationSession { point: ProgramPoint; contextKey: string; pose: Pose; controller?: AbortController }
 const axes = ['X', 'Y', 'Z'] as const;
 const EMPTY_PATH: MotionSample[] = [];
 const numberText = (value: number, digits = 6) => Number(value.toFixed(digits)).toString();
@@ -179,6 +182,11 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
   const [jogResetRevision, setJogResetRevision] = useState(0);
   const jogController = useRef<PoseJogController | null>(null);
   const [zoneDragging, setZoneDragging] = useState(false);
+  const targetRotationRun = useRef<TargetRotationSession | null>(null);
+  const [targetRotationPhase, setTargetRotationPhase] = useState<'idle' | 'dragging' | 'pending'>('idle');
+  const [targetRotationMessage, setTargetRotationMessage] = useState('');
+  const [targetRotationResetRevision, setTargetRotationResetRevision] = useState(0);
+  const targetRotationBusy = targetRotationPhase !== 'idle';
   const inspectionRun = useRef<AbortController | null>(null);
   const collisionRun = useRef<AbortController | null>(null);
   const [inspectionRevision, setInspectionRevision] = useState(0);
@@ -218,11 +226,11 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
       return '';
     } catch (error) { return error instanceof Error ? error.message : '关节输入无效'; }
   }, [genericModel, catalogDraft, jointDraft, limits]);
-  const poseOperationDisabledReason = !robotPresent ? '请先添加机器人本体。' : homeBusy || closeState !== null ? '正在保存项目。' : executing || sourceBusy || jogStatus.pending || jogDragging ? '请等待当前操作完成后再记录姿态。' : null;
+  const poseOperationDisabledReason = !robotPresent ? '请先添加机器人本体。' : homeBusy || closeState !== null ? '正在保存项目。' : executing || sourceBusy || jogStatus.pending || jogDragging || targetRotationBusy ? '请等待当前操作完成后再记录姿态。' : null;
   const poseCaptureDisabledReason = poseOperationDisabledReason || poseError || (!currentPose || displayJoints.length !== 6 ? '当前模型缺少有效的六轴工具姿态。' : genericModel ? genericChain?.error || null : configuration?.singular || !configuration?.configuration ? (configuration?.reason || '当前姿态没有有效 robconf') + '；请调整关节或使用示例姿态。' : null);
   const captureDisabledReason = previewSolution ? '请先退出端点预览，再记录姿态或检查运动。' : poseCaptureDisabledReason;
   const pointUpdateDisabledReason = previewSolution ? poseOperationDisabledReason || (!genericModel && !previewSolution.configuration ? '预览姿态没有有效 robconf，请重新检查端点。' : null) : poseCaptureDisabledReason;
-  const moduleGenerationDisabled = !documents.ready || sourceBusy || executing || closeState !== null;
+  const moduleGenerationDisabled = !documents.ready || sourceBusy || executing || targetRotationBusy || closeState !== null;
   const sceneZones = useMemo(() => zoneConfiguration.validZones.map(zone => ({ ...zone, name: zones.find(draft => draft.id === zone.id)?.name.trim() || '未命名危险区' })), [zoneConfiguration.validZones, zones]);
   const scenePaths = useMemo(() => program.paths.map(path => ({ id: path.id, name: path.name, selected: selection.kind === 'path' && selection.id === path.id || selectedSurfacePath?.id === path.id,
     points: path.surface ? path.surface.points.map(point => ({ id: point.id, name: point.name, pose: pathPointToWorld(graph, path.id, point.pose) })) : path.pointIds.flatMap(id => {
@@ -241,6 +249,8 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
   const collisionById = useMemo(() => new Map(collisionView.items.map(item => [item.id, item])), [collisionView.items]);
   const planningContextKey = JSON.stringify([activeModelId, robotPresent, graph.revision, program.revision, zones, displayJoints, speed, surfaces.map(surface => [surface.id, surface.revision, surface.visible])]);
   const sceneContextRef = useRef(planningContextKey); sceneContextRef.current = planningContextKey;
+  const targetRotationContextKey = JSON.stringify([planningContextKey, selectedPoint?.id, selectedPoint?.revision, activeView]);
+  const targetRotationContext = useRef(targetRotationContextKey); targetRotationContext.current = targetRotationContextKey;
   const sourceTargetContextKey = JSON.stringify([planningContextKey, documents.project.sourceRevision, documents.project.dialectId, documents.project.activeFileId, activeView]);
   const sourceTargetContext = useRef(sourceTargetContextKey); sourceTargetContext.current = sourceTargetContextKey;
   const sourceReferenceOptions = useMemo(() => [
@@ -262,7 +272,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
   const pendantReason = !robotPresent ? '机器人本体已删除，请先恢复。'
     : activeView !== 'scene' ? '请在电脑端切换到场景视图。'
     : homeBusy || closeState !== null ? '正在保存项目，示教已暂停。'
-    : executing || sourceBusy || surfaceBusy || jogDragging || jogStatus.pending ? '电脑端正在执行其他操作。'
+    : executing || sourceBusy || surfaceBusy || jogDragging || jogStatus.pending || targetRotationBusy ? '电脑端正在执行其他操作。'
     : removeObject || sourcePathImport || jointExport || jointPreparation || surfaceImportOpen || surfaceUvPathId || planningPathId || surfacePickingPathId || previewSolution ? '请先结束电脑端的编辑或预览操作。'
     : poseError || pendantContext.error || (!currentPose ? '当前工具姿态无效。' : null);
   const pendant = usePendant({
@@ -272,6 +282,24 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
     beforeStart: () => { stopJog(); clearPreview(); cancelInspections(); setJogEnabled(false); setObjectMenu(null); setSurfacePickingPathId(null); workspace.selectObject({ kind: 'robot' }); workspace.setActiveView('scene'); },
   });
   const remoteControl = pendant.connected && activeView === 'scene';
+  const targetRotationDisabledReason = !selectedPoint ? '请选择已求解的路径目标点。'
+    : !robotPresent ? '请先恢复机器人本体。'
+    : homeBusy || closeState !== null ? '正在保存项目。'
+    : activeView !== 'scene' || executing || sourceBusy || remoteControl || jogDragging || jogStatus.pending ? '请先结束当前操作。'
+    : removeObject || sourcePathImport || jointExport || jointPreparation || surfaceImportOpen || surfaceUvPathId || planningPathId || surfacePickingPathId || pendant.dialogOpen ? '请先结束当前编辑或预览操作。'
+    : surfaceMotionReason(selectedPoint.pathId) || (genericModel && !genericChain?.chain ? genericChain?.error || '当前型号缺少运动学链。' : null);
+  useEffect(() => {
+    if (targetRotationRun.current && (targetRotationRun.current.contextKey !== targetRotationContextKey || targetRotationDisabledReason)) {
+      cancelTargetRotation('目标或场景已变化，旋转已取消。');
+    }
+  }, [targetRotationContextKey, targetRotationDisabledReason]);
+  useEffect(() => { setTargetRotationMessage(''); }, [selectedPoint?.id]);
+  useEffect(() => {
+    if (!targetRotationBusy) return;
+    const cancel = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); cancelTargetRotation('已取消旋转，保留原目标。'); } };
+    window.addEventListener('keydown', cancel);
+    return () => window.removeEventListener('keydown', cancel);
+  }, [targetRotationBusy]);
   const sourceReadOnly = sourceBusy || executing || closeState !== null || !documents.ready || sourceLanguagePending;
   const draftStatusText = documents.draftStatus === 'saved' ? '草稿已保存' : documents.draftStatus === 'saving' ? '正在保存草稿…' : documents.draftStatus === 'pending' ? '草稿等待保存…' : documents.draftStatus === 'loading' ? '正在恢复草稿…' : '草稿保存失败';
   const sourceStatus = [...new Set([languageState.key === languageKey && languageState.error ? '语言版本加载失败：' + languageState.error : sourceLanguagePending ? '正在加载本地语言版本…' : '', sourceMessage, documents.error, draftStatusText, documents.dirty ? '源码已修改' : ''].filter(Boolean))].join(' · ');
@@ -649,7 +677,72 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
     else { setNativeJoints([...joints]); setJointDraft(strings(joints)); }
   }
   function clearPreview() { setEndpointPreview(null); }
+  function cancelTargetRotation(status = '已取消旋转，保留原目标。') {
+    const active = targetRotationRun.current;
+    if (!active) return;
+    active.controller?.abort(); targetRotationRun.current = null;
+    setTargetRotationPhase('idle'); setTargetRotationMessage(status);
+    setTargetRotationResetRevision(value => value + 1);
+  }
+  function beginTargetRotation(): TargetRotationSession | null {
+    if (targetRotationDisabledReason || !selectedPoint || targetRotationRun.current
+      || sourceOperation.current || executionRun.current || homeOperation.current || closeAttempt.current.busy) return null;
+    stopJog(); clearPreview(); cancelInspections(); setObjectMenu(null);
+    const active: TargetRotationSession = { point: selectedPoint, contextKey: targetRotationContext.current, pose: selectedPoint.pose };
+    targetRotationRun.current = active;
+    setTargetRotationPhase('dragging'); setTargetRotationMessage('拖动局部 Z 轴旋转环；松开后检查逆解，Esc 取消。');
+    return active;
+  }
+  function moveTargetRotation(worldPose: Pose) {
+    const active = targetRotationRun.current;
+    if (!active || active.controller) return;
+    if (active.contextKey !== targetRotationContext.current) { cancelTargetRotation('目标或场景已变化，旋转已取消。'); return; }
+    try {
+      active.pose = constrainTargetLocalZRotation(active.point.pose, worldPointToPath(graph, active.point.pathId, worldPose));
+    } catch (error) { cancelTargetRotation(error instanceof Error ? error.message : '旋转无效，保留原目标。'); }
+  }
+  async function endTargetRotation(cancelled = false) {
+    const active = targetRotationRun.current;
+    if (!active || active.controller) return;
+    if (cancelled) { cancelTargetRotation(); return; }
+    if (active.contextKey !== targetRotationContext.current || targetRotationDisabledReason) { cancelTargetRotation('目标或场景已变化，旋转已取消。'); return; }
+    if (quaternionDistanceDeg(active.pose.orientation, active.point.pose.orientation) < 1e-7) { cancelTargetRotation('姿态未改变。'); return; }
+    const controller = new AbortController(); active.controller = controller;
+    setTargetRotationPhase('pending'); setTargetRotationMessage('正在检查旋转后的逆解与轴配置…');
+    try {
+      const snapshot = await resolveTargetLocalZRotation({ point: active.point, pose: active.pose,
+        pathPose: pathWorldPose(graph, active.point.pathId), basePose, toolPose, modelId: activeModelId,
+        genericChain: genericChain?.chain ?? undefined }, controller.signal);
+      if (!alive.current || controller.signal.aborted || targetRotationRun.current !== active
+        || active.contextKey !== targetRotationContext.current || homeOperation.current || closeAttempt.current.busy
+        || sourceOperation.current || executionRun.current) return;
+      // The domain commits both UV geometry and its solved target atomically.
+      // Module source and the current robot body remain independent snapshots.
+      program.rotatePointLocalZ(active.point.id, active.point.revision, snapshot);
+      clearPreview(); cancelInspections();
+      setTargetRotationMessage('已更新 ' + active.point.pointName + ' 的姿态与关节配置；位置和工具 Z 方向保持不变。');
+      setMessage('目标姿态已更新。运行 Path 时会重新验证每段运动；已有模块可重新从 Path 生成。');
+    } catch (error) {
+      if (alive.current && !controller.signal.aborted && targetRotationRun.current === active && active.contextKey === targetRotationContext.current) {
+        setTargetRotationMessage('旋转未应用，保留原目标：' + (error instanceof Error ? error.message : '逆解失败。'));
+      }
+    } finally {
+      if (targetRotationRun.current === active) {
+        targetRotationRun.current = null;
+        if (alive.current) { setTargetRotationPhase('idle'); setTargetRotationResetRevision(value => value + 1); }
+      }
+    }
+  }
+  function rotateTargetByAngle(angleDeg: number) {
+    if (targetRotationRun.current) return;
+    if (!Number.isFinite(angleDeg) || Math.abs(angleDeg) > 360) { setTargetRotationMessage('请输入 -360° 至 360° 的旋转增量。'); return; }
+    const active = beginTargetRotation();
+    if (!active) return;
+    try { active.pose = rotateTargetLocalZ(active.point.pose, angleDeg); void endTargetRotation(); }
+    catch (error) { cancelTargetRotation(error instanceof Error ? error.message : '旋转角度无效。'); }
+  }
   function stopJog() {
+    cancelTargetRotation();
     pendant.pause();
     jogController.current?.dispose(); jogController.current = null;
     setJogStatus({ pending: false, error: null }); setJogDragging(false);
@@ -764,7 +857,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
     setMessage('已删除场景对象，生成的模块文件保持不变。');
   }
   function previewEndpoint(solution: EndpointSolution) {
-    if (!selectedPoint || !robotPresent || homeOperation.current || closeAttempt.current.busy || executionRun.current || sourceOperation.current || jogStatus.pending || jogDragging) return;
+    if (!selectedPoint || !robotPresent || homeOperation.current || closeAttempt.current.busy || executionRun.current || sourceOperation.current || targetRotationRun.current || jogStatus.pending || jogDragging) return;
     setEndpointPreview({ modelId: activeModelId, pointId: selectedPoint.id, revision: selectedPoint.revision, graphRevision: graph.revision, solution });
     workspace.setActiveView('scene');
   }
@@ -967,7 +1060,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
   useEffect(() => { setEndpointPreview(null); }, [activeModelId, selectedPoint?.id, selectedPoint?.revision, graph.revision]);
   useEffect(() => {
     const controller = new AbortController(); inspectionRun.current?.abort(); inspectionRun.current = controller;
-    if (homeBusy || sourceBusy || !robotPresent || !selectedPoint || executing || jogStatus.pending || jogDragging) return () => controller.abort();
+    if (homeBusy || sourceBusy || !robotPresent || !selectedPoint || executing || targetRotationBusy || jogStatus.pending || jogDragging) return () => controller.abort();
     setInspection({ key: pointKey, pending: true, solutions: [], error: '' });
     const pose = worldTcpToBaseFlange(graph, selectedPointWorld!);
     const pending = genericModel
@@ -979,10 +1072,10 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
       if (!controller.signal.aborted && inspectionRun.current === controller) setInspection({ key: pointKey, pending: false, solutions: [], error: error instanceof Error ? error.message : '端点检查失败' });
     });
     return () => { controller.abort(); if (inspectionRun.current === controller) inspectionRun.current = null; };
-  }, [homeBusy, sourceBusy, robotPresent, pointKey, selectedPoint, selectedPointWorld, graph, genericModel, genericChain, modelId, inspectionRevision, executing, jogStatus.pending, jogDragging]);
+  }, [homeBusy, sourceBusy, robotPresent, pointKey, selectedPoint, selectedPointWorld, graph, genericModel, genericChain, modelId, inspectionRevision, executing, targetRotationBusy, jogStatus.pending, jogDragging]);
   useEffect(() => {
     const controller = new AbortController(); collisionRun.current?.abort(); collisionRun.current = controller;
-    if (homeBusy || sourceBusy || !collisionRequest || !zones.some(zone => zone.enabled) || executing || zoneDragging) return () => controller.abort();
+    if (homeBusy || sourceBusy || !collisionRequest || !zones.some(zone => zone.enabled) || executing || targetRotationBusy || zoneDragging) return () => controller.abort();
     setCollisionView({ key: collisionKey, status: 'pending', items: [] });
     const timer = setTimeout(() => {
       const pending = genericModel ? checkGenericCollisions(collisionRequest, controller.signal) : checkCollisions({ ...collisionRequest, modelId }, controller.signal);
@@ -993,8 +1086,8 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
       });
     }, 120);
     return () => { clearTimeout(timer); controller.abort(); if (collisionRun.current === controller) collisionRun.current = null; };
-  }, [homeBusy, sourceBusy, collisionRequest, collisionKey, genericModel, modelId, executing, zoneDragging, zones]);
-  useEffect(() => () => { jogController.current?.dispose(); inspectionRun.current?.abort(); collisionRun.current?.abort(); executionRun.current?.controller.abort(); if (executionRun.current) cancelAnimationFrame(executionRun.current.frame); }, []);
+  }, [homeBusy, sourceBusy, collisionRequest, collisionKey, genericModel, modelId, executing, targetRotationBusy, zoneDragging, zones]);
+  useEffect(() => () => { targetRotationRun.current?.controller?.abort(); targetRotationRun.current = null; jogController.current?.dispose(); inspectionRun.current?.abort(); collisionRun.current?.abort(); executionRun.current?.controller.abort(); if (executionRun.current) cancelAnimationFrame(executionRun.current.frame); }, []);
   useEffect(() => { setObjectMenu(null); setRemoveObject(null); }, [activeModelId, activeView]);
   useEffect(() => {
     if (!isNativeUiSmoke()) return;
@@ -1062,6 +1155,8 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
             jogEnabled={robotPresent && !remoteControl && !homeBusy && selection.kind === 'robot' && activeView === 'scene' && jogEnabled && !executing && !sourceBusy && !poseError}
             jogMode={jogMode} jogSpace={jogSpace} jogPending={jogStatus.pending} jogResetRevision={jogResetRevision}
             onJogStart={beginJog} onJogMove={pose => jogController.current?.update(pose)} onJogEnd={() => setJogDragging(false)}
+            targetRotationEnabled={!targetRotationDisabledReason} targetRotationPending={targetRotationPhase === 'pending'} targetRotationResetRevision={targetRotationResetRevision}
+            onTargetRotationStart={beginTargetRotation} onTargetRotationMove={moveTargetRotation} onTargetRotationEnd={cancelled => { void endTargetRotation(cancelled); }}
             dangerZones={sceneZones} selectedDangerZoneId={selectedZoneId ?? undefined}
             zoneManipulationEnabled={!remoteControl && !homeBusy && selection.kind === 'zone' && activeView === 'scene' && !executing && !sourceBusy}
             onDangerZoneMove={(id, centerMm) => { collisionRun.current?.abort(); workspace.editZone(id, { center: centerMm.map(String) }); }}
@@ -1072,6 +1167,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
           {robotPresent && selection.kind === 'robot' && <div className="object-jog-toolbar" inert={remoteControl}><div className="view-options"><button type="button" aria-pressed={jogEnabled} className={jogEnabled ? 'selected' : ''} disabled={executing || sourceBusy || Boolean(poseError)} onClick={() => { stopJog(); clearPreview(); setJogEnabled(value => !value); }}>拖动法兰</button>{jogEnabled && <>{([['translate', '平移'], ['rotate', '旋转']] as const).map(([id, label]) => <button key={id} type="button" disabled={executing || sourceBusy} aria-pressed={jogMode === id} className={jogMode === id ? 'selected' : ''} onClick={() => { stopJog(); setJogMode(id); }}>{label}</button>)}{([['world', '世界坐标'], ['local', '工具坐标']] as const).map(([id, label]) => <button key={id} type="button" disabled={executing || sourceBusy} aria-pressed={jogSpace === id} className={jogSpace === id ? 'selected' : ''} onClick={() => { stopJog(); setJogSpace(id); }}>{label}</button>)}</>}</div></div>}
           {robotPresent && jogEnabled && selection.kind === 'robot' && <div className="object-jog-status" role="status" aria-label="拖动状态">{jogStatus.error ? '已保持上一个有效姿态：' + jogStatus.error : configuration?.singular ? '当前姿态接近奇异位置，请调整关节或使用示例姿态。' : jogStatus.pending ? '正在检查拖动路径…' : '拖动控制柄调整当前 TCP；无效目标不会移动机器人。'}</div>}
           {selection.kind === 'zone' && <div className="object-jog-status" role="status">拖动世界坐标箭头移动危险区，或在右侧填写位置与尺寸。</div>}
+          {selectedPoint && <div className="object-jog-status" role="status" aria-label="目标坐标系操作提示">{targetRotationDisabledReason || (targetRotationBusy ? targetRotationMessage : '局部坐标系：X 红 · Y 绿 · Z 蓝。拖动 Z 轴旋转环调整目标姿态，保持位置与刀具 Z 方向。')}</div>}
           <div className="viewport-caption"><Icon name="circle" size={9} className="origin-icon"/>基座世界坐标 <code>[{basePose.position.map(value => numberText(value, 2)).join(', ')}]</code></div>
           <div className="scene-legend"><span><Icon name="dot" size={11} className="legend-current"/>当前 TCP</span>{selectedPoint && <span><Icon name="dot" size={11} className="legend-target"/>已记录目标</span>}</div>
         </div>
@@ -1135,11 +1231,12 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
         </div>}
         {(selectedSurfacePath || selectedPath && surfacePickingPathId === selectedPath.id) && <SurfaceRegionInspector path={(selectedSurfacePath ?? selectedPath)!} surfaceName={surfaces.find(surface => surface.id === selectedSurfacePath?.surface?.surfaceId)?.name} selectedPointId={selectedSurfacePoint?.id} picking={surfacePickingPathId === (selectedSurfacePath ?? selectedPath)!.id} disabled={executing || sourceBusy} staleReason={selectedSurfacePath ? surfacePathGeometryReason(selectedSurfacePath, graph, surfaces) : null}
           onSelectPoint={id => chooseObject({ kind: 'surface-point', id })} onSetControl={(id, enabled) => setSurfaceControl((selectedSurfacePath ?? selectedPath)!.id, id, enabled)} onRemovePoint={id => setRemoveObject({ kind: 'surface-point', id, modelId: activeModelId })} onStartPicking={() => beginSurfacePicking((selectedSurfacePath ?? selectedPath)!.id)} onReset={() => resetSurfaceRegion((selectedSurfacePath ?? selectedPath)!.id)} onFinishPicking={() => setSurfacePickingPathId(null)} onGenerate={() => openSurfaceUv((selectedSurfacePath ?? selectedPath)!.id)}/>}
-        {selectedPoint && <TargetInspector modelKey={activeModelId} point={selectedPoint} worldPose={selectedPointWorld!} referenceName={program.paths.find(path => path.id === selectedPoint.pathId)?.name ?? '路径'} updateDisabledReason={pointUpdateDisabledReason} previewing={Boolean(previewSolution)} onUpdate={updatePointFromCurrent}>
-          {robotPresent && <section className="endpoint-details"><div className="field-heading"><h3>端点姿态与干涉检测</h3><button type="button" className="text-button" disabled={executing} onClick={() => { cancelInspections(); setInspectionRevision(value => value + 1); }}>重新检查端点解</button></div>
-            <p className="field-hint" role="status" aria-label="端点检查状态">{inspection.key !== pointKey || inspection.pending ? '正在检查端点逆解…' : inspection.error || (solutions.length ? '预览仅显示候选姿态，不修改目标点或原机器人姿态。' : '没有找到有效的端点逆解。')}</p>
+        {selectedPoint && <TargetInspector modelKey={activeModelId} point={selectedPoint} worldPose={selectedPointWorld!} referenceName={program.paths.find(path => path.id === selectedPoint.pathId)?.name ?? '路径'} updateDisabledReason={pointUpdateDisabledReason} previewing={Boolean(previewSolution)} onUpdate={updatePointFromCurrent}
+          rotationDisabledReason={targetRotationDisabledReason} rotationPhase={targetRotationPhase} rotationMessage={targetRotationMessage} onRotate={rotateTargetByAngle} onCancelRotation={() => cancelTargetRotation()}>
+          {robotPresent && <section className="endpoint-details"><div className="field-heading"><h3>端点姿态与干涉检测</h3><button type="button" className="text-button" disabled={executing || targetRotationBusy} onClick={() => { cancelInspections(); setInspectionRevision(value => value + 1); }}>重新检查端点解</button></div>
+            <p className="field-hint" role="status" aria-label="端点检查状态">{targetRotationBusy ? '调整姿态后重新检查端点。' : inspection.key !== pointKey || inspection.pending ? '正在检查端点逆解…' : inspection.error || (solutions.length ? '预览仅显示候选姿态，不修改目标点或原机器人姿态。' : '没有找到有效的端点逆解。')}</p>
             <div className="endpoint-list">{solutions.map((solution, index) => <div key={solution.id} className={'endpoint-solution' + (previewSolution?.id === solution.id ? ' endpoint-previewed' : '')} role="group" aria-label={'端点解 ' + (index + 1)} data-endpoint-joints={JSON.stringify(solution.joints)} data-collision-state={collisionInfo(solution.id).state} data-collision-zone-ids={JSON.stringify(collisionIds(solution.id))} data-collision-uncertain-zone-ids={JSON.stringify(collisionIds(solution.id, true))}>
-              <div className="endpoint-solution-heading"><code>{solution.configuration ? '[' + solution.configuration.join(', ') + ']' : '候选 ' + (index + 1)}</code>{(solution.configuration ? solution.configuration.every((value, i) => value === selectedPoint.configuration?.[i]) : solution.joints.every((value, i) => Math.abs(value - selectedPoint.joints[i]) < .01)) && <small>已记录配置</small>}<button type="button" className="copy-button endpoint-preview" aria-label={'预览姿态 ' + (index + 1)} aria-pressed={previewSolution?.id === solution.id} disabled={executing} onClick={() => previewEndpoint(solution)}>预览</button></div>
+              <div className="endpoint-solution-heading"><code>{solution.configuration ? '[' + solution.configuration.join(', ') + ']' : '候选 ' + (index + 1)}</code>{(solution.configuration ? solution.configuration.every((value, i) => value === selectedPoint.configuration?.[i]) : solution.joints.every((value, i) => Math.abs(value - selectedPoint.joints[i]) < .01)) && <small>已记录配置</small>}<button type="button" className="copy-button endpoint-preview" aria-label={'预览姿态 ' + (index + 1)} aria-pressed={previewSolution?.id === solution.id} disabled={executing || targetRotationBusy} onClick={() => previewEndpoint(solution)}>预览</button></div>
               <span className="endpoint-joints">{solution.joints.map(value => numberText(value, 1)).join(' / ')}°</span>{collisionBadge(solution.id)}
             </div>)}</div>
             <p className="field-hint collision-legend"><span><Icon name="warning" size={13}/>确认干涉</span><span><Icon name="question" size={13}/>无法可靠判断内部</span>。检测只覆盖端点与危险区，未检查整段路径或自碰撞。</p>

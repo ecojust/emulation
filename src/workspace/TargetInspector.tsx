@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import Icon from '../ui/Icon';
 import type { Pose } from '../robot/types';
 import { PoseReadout } from './SceneFrameInspector';
@@ -13,15 +13,36 @@ interface Props {
   updateDisabledReason: string | null;
   previewing?: boolean;
   onUpdate: () => void;
+  rotationDisabledReason: string | null;
+  rotationPhase: 'idle' | 'dragging' | 'pending';
+  rotationMessage: string;
+  onRotate: (angleDeg: number) => void;
+  onCancelRotation: () => void;
   children: ReactNode;
 }
 const text = (values: readonly number[], digits = 6) => values.map(value => Number(value.toFixed(digits))).join(', ');
-export default function TargetInspector({ modelKey, point, worldPose, referenceName, updateDisabledReason, previewing = false, onUpdate, children }: Props) {
+export default function TargetInspector({ modelKey, point, worldPose, referenceName, updateDisabledReason, previewing = false, onUpdate,
+  rotationDisabledReason, rotationPhase, rotationMessage, onRotate, onCancelRotation, children }: Props) {
+  const [angle, setAngle] = useState('5');
+  useEffect(() => { setAngle('5'); }, [point.id]);
+  const rotating = rotationPhase !== 'idle';
+  const invalidAngle = !angle.trim() || !Number.isFinite(Number(angle)) || Math.abs(Number(angle)) > 360;
   const profile = getProgramProfile(modelKey), formatted = formatProgramPoint(modelKey, point);
   const robtarget = point.configuration ? '[[' + text(point.pose.position, 3) + '],[' + text(point.pose.orientation, 9) + '],[' + point.configuration.join(', ') + '],[9E9,9E9,9E9,9E9,9E9,9E9]]' : '';
   return <div className="target-inspector" data-target-point-id={point.id} data-local-pose={JSON.stringify(point.pose)} data-world-pose={JSON.stringify(worldPose ?? point.pose)}>
     <div className="panel-title"><div className="section-number"><Icon name="target" size={14}/></div><h2>{point.pointName} · 目标点</h2></div>
     <p className="field-hint">已记录的工具位姿，相对于{referenceName ?? '路径坐标'}。选中目标点不会移动当前机器人。</p>
+    <section className="target-rotation" aria-label="目标局部坐标系">
+      <h3>局部 Z 轴旋转 <small>deg</small></h3>
+      <p className="field-hint">拖动蓝色旋转环，或输入旋转增量。位置与工具 Z 方向保持不变，X／Y 方向随之旋转。</p>
+      <form className="target-rotation-controls" onSubmit={event => { event.preventDefault(); if (!rotating && !rotationDisabledReason && !invalidAngle) onRotate(Number(angle)); }}>
+        <label>旋转增量<input type="number" aria-label="目标局部 Z 旋转角度" min={-360} max={360} step="any" value={angle} disabled={rotating || Boolean(rotationDisabledReason)} onChange={event => setAngle(event.target.value)}/></label>
+        <button type="submit" className="copy-button" disabled={rotating || Boolean(rotationDisabledReason) || invalidAngle}>旋转目标点</button>
+      </form>
+      <p className="field-hint" role="status" aria-label="目标旋转状态">{rotationDisabledReason || rotationMessage || '求解通过后更新姿态和关节配置；Esc 可取消拖动。'}</p>
+      {rotating && <button type="button" className="text-button" onClick={onCancelRotation}>取消目标旋转</button>}
+      <p className="field-hint">选择接近原关节的解。整条路径的姿态连续性与干涉在运行时重新检查。</p>
+    </section>
     <section className="inspector-values"><h3>位置 <small>mm · 路径坐标</small></h3><code aria-label="目标 position">{text(point.pose.position, 3)}</code></section>
     <section className="inspector-values"><h3>四元数 <small>[w, x, y, z]</small></h3><code aria-label="目标四元数">{text(point.pose.orientation)}</code></section>
     {point.configuration ? <section className="inspector-values"><h3>已记录轴配置 <small>ABB robconf</small></h3><code aria-label="目标 robconf">{'[' + point.configuration.join(', ') + ']'}</code></section> : <>
