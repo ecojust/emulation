@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import Icon from '../ui/Icon';
 import { importSurface } from './import';
 import { BUILTIN_BUS, createBuiltinBus } from './builtin-bus';
-import { SURFACE_LIMITS, type SceneSurface, type SurfaceUnit } from './types';
+import type { SceneSurface, SurfaceUnit } from './types';
 import './surface.css';
 
 export interface SurfaceImportDialogProps {
@@ -27,7 +27,6 @@ export default function SurfaceImportDialog({ onImport, onClose }: SurfaceImport
     active.current?.abort(); active.current = null; setBusy(false); setError(''); setFile(null);
     if (!value) return;
     if (!/\.(stl|obj|glb)$/i.test(value.name)) { setError('请选择 STL、OBJ 或 GLB 模型文件。'); return; }
-    if (value.size > SURFACE_LIMITS.fileBytes) { setError(`文件不能超过 ${SURFACE_LIMITS.fileBytes / 1024 / 1024} MiB。`); return; }
     setFile(value); setName(value.name.replace(/\.[^.]+$/, '').slice(0, 80));
     setUnit(value.name.toLowerCase().endsWith('.glb') ? 'm' : 'mm');
   }
@@ -62,7 +61,7 @@ export default function SurfaceImportDialog({ onImport, onClose }: SurfaceImport
           <p>导入后可点击车身中部平整侧板生成矩形投影路径，也可在模型属性中调整位置。完整网格会保存在项目内。</p>
         </div> : <>
         <label className="field-label surface-file-field">模型文件<input type="file" accept=".stl,.obj,.glb" aria-label="模型文件" disabled={busy} onChange={event => choose(event.target.files?.[0])}/></label>
-        <p className="field-hint">支持 STL、OBJ、GLB；单文件不超过 {SURFACE_LIMITS.fileBytes / 1024 / 1024} MiB。模型会保存在项目内，重新打开时无需原始文件。</p>
+        <p className="field-hint">支持 STL、OBJ、GLB。模型会保存在项目内，重新打开时无需原始文件。</p>
         {file && <p className="surface-file-summary"><Icon name="file" size={15}/><span>{file.name}</span><small>{(file.size / 1024 / 1024).toFixed(2)} MiB</small></p>}
         </>}
         <label className="field-label">模型名称<input aria-label="模型名称" value={name} maxLength={80} disabled={busy} onChange={event => setName(event.target.value)}/></label>

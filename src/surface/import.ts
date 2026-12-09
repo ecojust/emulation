@@ -37,12 +37,12 @@ function geometryGlb(bytes: ArrayBuffer): ArrayBuffer {
     for (const [key, child] of Object.entries(value)) { check(key !== 'uri', 'GLB必须自包含，不能引用外部文件或网址。'); if (child && typeof child === 'object') scan.push(child); }
   }
   check(Array.isArray(doc.buffers) && doc.buffers.length === 1 && Number.isSafeInteger(doc.buffers[0]?.byteLength) && doc.buffers[0].byteLength > 0 && doc.buffers[0].byteLength <= binary!.byteLength, 'GLB几何缓冲区无效。');
-  for (const [key, maximum] of [['nodes', 4096], ['meshes', 1024], ['accessors', 4096], ['bufferViews', 4096], ['scenes', 16]] as const) check(Array.isArray(doc[key]) && doc[key].length > 0 && doc[key].length <= maximum, `GLB的${key}数量超出支持范围。`);
+  for (const key of ['nodes', 'meshes', 'accessors', 'bufferViews', 'scenes']) check(Array.isArray(doc[key]) && doc[key].length > 0, `GLB的${key}数据无效。`);
   check(!doc.animations?.length && !doc.skins?.length, '请将动画或蒙皮模型导出为静态工件后导入。');
   check(!doc.extensionsRequired?.length, '当前仅支持未压缩的标准GLB静态三角网格，请先导出为普通GLB。');
-  for (const accessor of doc.accessors) check(record(accessor) && Number.isSafeInteger(accessor.count) && accessor.count > 0 && accessor.count <= SURFACE_LIMITS.triangles * 3, 'GLB顶点或索引数量超出支持范围。');
+  for (const accessor of doc.accessors) check(record(accessor) && Number.isSafeInteger(accessor.count) && accessor.count > 0, 'GLB顶点或索引数量无效。');
   for (const mesh of doc.meshes) {
-    check(record(mesh) && Array.isArray(mesh.primitives) && mesh.primitives.length > 0 && mesh.primitives.length <= 1024, 'GLB网格结构无效。');
+    check(record(mesh) && Array.isArray(mesh.primitives) && mesh.primitives.length > 0, 'GLB网格结构无效。');
     check(!mesh.weights?.length, '请将形变网格导出为静态工件后导入。');
     for (const primitive of mesh.primitives) {
       check(record(primitive) && (primitive.mode === undefined || primitive.mode === 4) && record(primitive.attributes) && Number.isSafeInteger(primitive.attributes.POSITION), 'GLB仅支持三角网格。');
@@ -52,15 +52,20 @@ function geometryGlb(bytes: ArrayBuffer): ArrayBuffer {
     }
   }
   const state = new Uint8Array(doc.nodes.length);
-  function visit(index: number, depth: number): void {
-    check(Number.isSafeInteger(index) && index >= 0 && index < doc.nodes.length && depth <= 256, 'GLB节点层级超出支持范围。');
-    check(state[index] !== 1, 'GLB节点层级存在循环。'); if (state[index] === 2) return;
-    const node = doc.nodes[index]; check(record(node) && node.skin === undefined && !node.weights?.length && !node.extensions?.EXT_mesh_gpu_instancing, '不支持蒙皮、形变或GPU实例模型，请先烘焙为静态工件。');
-    if (node.children !== undefined) check(Array.isArray(node.children) && node.children.length <= doc.nodes.length, 'GLB子节点列表无效。');
-    for (const [field, length] of [['matrix', 16], ['translation', 3], ['rotation', 4], ['scale', 3]] as const) if (node[field] !== undefined) check(Array.isArray(node[field]) && node[field].length === length && node[field].every((n: unknown) => typeof n === 'number' && Number.isFinite(n)), 'GLB节点变换无效。');
-    state[index] = 1; for (const child of node.children ?? []) visit(child, depth + 1); state[index] = 2;
+  for (let start = 0; start < doc.nodes.length; start++) {
+    const pending = [{ index: start, exit: false }];
+    while (pending.length) {
+      const { index, exit } = pending.pop()!;
+      check(Number.isSafeInteger(index) && index >= 0 && index < doc.nodes.length, 'GLB节点索引无效。');
+      if (exit) { state[index] = 2; continue; }
+      check(state[index] !== 1, 'GLB节点层级存在循环。'); if (state[index] === 2) continue;
+      const node = doc.nodes[index]; check(record(node) && node.skin === undefined && !node.weights?.length && !node.extensions?.EXT_mesh_gpu_instancing, '不支持蒙皮、形变或GPU实例模型，请先烘焙为静态工件。');
+      if (node.children !== undefined) check(Array.isArray(node.children), 'GLB子节点列表无效。');
+      for (const [field, length] of [['matrix', 16], ['translation', 3], ['rotation', 4], ['scale', 3]] as const) if (node[field] !== undefined) check(Array.isArray(node[field]) && node[field].length === length && node[field].every((n: unknown) => typeof n === 'number' && Number.isFinite(n)), 'GLB节点变换无效。');
+      state[index] = 1; pending.push({ index, exit: true });
+      for (let child = (node.children?.length ?? 0) - 1; child >= 0; child--) pending.push({ index: node.children[child], exit: false });
+    }
   }
-  for (let i = 0; i < doc.nodes.length; i++) visit(i, 0);
   for (const buffer of doc.bufferViews) check(!buffer.extensions?.EXT_meshopt_compression && !buffer.extensions?.KHR_meshopt_compression, '不支持Meshopt压缩网格，请导出为普通GLB。');
   delete doc.materials; delete doc.textures; delete doc.images; delete doc.samplers; delete doc.extensions; delete doc.extensionsUsed;
   const jsonBytes = new TextEncoder().encode(JSON.stringify(doc)), jsonLength = Math.ceil(jsonBytes.length / 4) * 4;
@@ -122,7 +127,7 @@ function bake(root: Object3D, scale: number, glb: boolean, preserveNormals: bool
     const geometry = object.geometry, attribute = geometry.getAttribute('position') as BufferAttribute | InterleavedBufferAttribute | undefined, normal = preserveNormals ? geometry.getAttribute('normal') : undefined, index = geometry.index;
     check(attribute && attribute.itemSize === 3 && attribute.count > 0, '模型缺少有效顶点。');
     const count = index?.count ?? attribute!.count;
-    check(count % 3 === 0 && count > 0 && positions.length / 9 + count / 3 <= SURFACE_LIMITS.triangles, '模型三角形不能超过100000，请先简化模型。');
+    check(count % 3 === 0 && count > 0, '模型需要完整的三角形顶点或索引。');
     if (normal) check(normal.itemSize === 3 && normal.count === attribute!.count, '模型法向量数量无效。');
     const matrix = conversion.clone().multiply(object.matrixWorld), determinant = matrix.determinant();
     check(Number.isFinite(determinant) && Math.abs(determinant) > 1e-12, '模型变换包含退化缩放。');
@@ -151,7 +156,7 @@ export async function importSurface(file: SurfaceImportFile, options: SurfaceImp
   abort(options.signal);
   const extension = file.name.split('.').pop()?.toLowerCase();
   check(extension === 'stl' || extension === 'obj' || extension === 'glb', '请选择STL、OBJ或GLB模型。');
-  check(Number.isSafeInteger(file.size) && file.size > 0 && file.size <= SURFACE_LIMITS.fileBytes, '模型文件需在20 MiB以内。');
+  check(Number.isSafeInteger(file.size) && file.size > 0, '模型文件不能为空，文件大小必须有效。');
   const format = extension as SurfaceFormat, unit = format === 'glb' ? 'm' : options.unit ?? 'mm';
   check(options.unit === undefined || options.unit === 'mm' || options.unit === 'm', '模型单位只支持毫米或米。');
   check(format !== 'glb' || options.unit === undefined || options.unit === 'm', 'GLB使用标准米单位，无需手动更改。');
@@ -159,23 +164,17 @@ export async function importSurface(file: SurfaceImportFile, options: SurfaceImp
   let root: Object3D | null = null;
   try {
     if (format === 'stl') {
-      const count = bytes.byteLength >= 84 ? new DataView(bytes).getUint32(80, true) : -1;
-      if (84 + count * 50 === bytes.byteLength) check(count > 0 && count <= SURFACE_LIMITS.triangles, '模型三角形不能超过100000，请先简化模型。');
-      else { const text = new TextDecoder().decode(bytes); check((text.match(/\bvertex\s+/g)?.length ?? 0) <= SURFACE_LIMITS.triangles * 3, '模型三角形不能超过100000，请先简化模型。'); }
       root = new Mesh(new STLLoader().parse(bytes));
     } else if (format === 'obj') {
       const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/\\\r?\n/g, '').replace(/#.*$/gm, '');
       check(!/^[ \t]*(?:call|csh)\b/m.test(text), 'OBJ包含不支持的外部命令。');
-      check((text.match(/^[ \t]*v[ \t]+/gm)?.length ?? 0) <= SURFACE_LIMITS.triangles * 3, 'OBJ顶点过多，请先简化模型。');
       const lines = text.split(/\r?\n/), vertices = lines.filter(line => /^[ \t]*v[ \t]+/.test(line)).map(line => line.trim().split(/\s+/).slice(1, 4).map(Number));
-      let triangles = 0, availableVertices = 0;
+      let availableVertices = 0;
       for (const line of lines) {
         if (/^[ \t]*v[ \t]+/.test(line)) availableVertices++;
         if (!/^[ \t]*f[ \t]+/.test(line)) continue;
         const corners = line.trim().split(/\s+/).slice(1);
         check(corners.length >= 3 && corners.every(corner => /^-?\d+(?:\/-?\d*)?(?:\/-?\d+)?$/.test(corner)), 'OBJ面索引无效。');
-        triangles += corners.length - 2; check(triangles <= SURFACE_LIMITS.triangles, '模型三角形不能超过100000，请先简化模型。');
-        check(corners.length <= 256, 'OBJ单面顶点过多，请先将多边形三角化。');
         const points = corners.map(corner => {
           const index = Number(corner.split('/')[0]), vertex = vertices[index < 0 ? availableVertices + index : index - 1];
           check(index !== 0 && vertex?.length === 3 && vertex.every(Number.isFinite), 'OBJ面索引或顶点坐标无效。');
@@ -184,7 +183,7 @@ export async function importSurface(file: SurfaceImportFile, options: SurfaceImp
         if (points.length > 3) {
           const edge = points[1].clone().sub(points[0]), normal = edge.clone().cross(points[2].clone().sub(points[0])), length = normal.length();
           check(length > 1e-15, 'OBJ多边形包含退化边，请先三角化。'); normal.multiplyScalar(1 / length);
-          const diameter = Math.max(...points.map(point => point.distanceTo(points[0]))), tolerance = Math.max(1e-10, diameter * 1e-6);
+          const diameter = points.reduce((maximum, point) => Math.max(maximum, point.distanceTo(points[0])), 0), tolerance = Math.max(1e-10, diameter * 1e-6);
           check(points.every(point => Math.abs(point.clone().sub(points[0]).dot(normal)) <= tolerance), 'OBJ包含非平面多边形，请先三角化后导出。');
           let turning = 0;
           for (let i = 0; i < points.length; i++) {

@@ -14,7 +14,7 @@ function label(value: unknown, maximum: number): value is string {
 export function validateSurfaceMesh(value: unknown): SurfaceMesh {
   requireValue(record(value), '缺少三角网格。');
   const raw = value as Record<string, any>;
-  requireValue(Array.isArray(raw.positions) && raw.positions.length > 0 && raw.positions.length % 9 === 0 && raw.positions.length <= SURFACE_LIMITS.triangles * 9, '三角形数量必须在1至100000之间。');
+  requireValue(Array.isArray(raw.positions) && raw.positions.length > 0 && raw.positions.length % 9 === 0, '模型需包含完整的三角形顶点。');
   requireValue(finiteArray(raw.positions, undefined, SURFACE_LIMITS.coordinateMm), '顶点必须是有界的毫米坐标。');
   requireValue(finiteArray(raw.normals, raw.positions.length, 1.00001), '每个顶点都需要有效的单位法向量。');
   const p = raw.positions as number[], n = raw.normals as number[];
@@ -48,10 +48,8 @@ export function validateSceneSurface(value: unknown): SceneSurface {
 }
 export function validateSceneSurfaces(value: unknown): SceneSurface[] {
   if (value === undefined) return [];
-  requireValue(Array.isArray(value) && value.length <= SURFACE_LIMITS.surfaces, '工件数量不能超过32。');
+  requireValue(Array.isArray(value), '工件列表格式无效。');
   const values = value as unknown[];
-  const total = values.reduce<number>((sum, item) => sum + (record(item) && record(item.mesh) && Array.isArray(item.mesh.positions) ? item.mesh.positions.length / 9 : 0), 0);
-  requireValue(Number.isFinite(total) && total <= SURFACE_LIMITS.totalTriangles, '项目工件三角形总数不能超过200000。');
   const result = values.map(validateSceneSurface), ids = new Set<string>();
   for (const surface of result) { requireValue(!ids.has(surface.id), '工件对象标识重复。'); ids.add(surface.id); }
   return result;

@@ -197,7 +197,6 @@ fn generate(request: &ProjectionRequest, cancel: &AtomicBool) -> Checked<Project
     let s = &request.settings;
     if m.positions.is_empty()
         || m.positions.len() % 9 != 0
-        || m.positions.len() / 9 > 100_000
         || m.normals.len() != m.positions.len()
         || request.max_points < 4
         || request.max_points > 256
@@ -502,6 +501,23 @@ mod tests {
             .points
             .iter()
             .all(|p| p.pose.orientation == [1., 0., 0., 0.]));
+    }
+    #[test]
+    fn mesh_beyond_100000_triangles_preserves_high_index_anchors() {
+        let mut r = request();
+        let mut positions = [100., 0., 0., 100., 1., 0., 100., 0., 1.].repeat(100_000);
+        let mut normals = [1., 0., 0.].repeat(300_000);
+        positions.extend(r.mesh.positions);
+        normals.extend(r.mesh.normals);
+        r.mesh = SurfaceMesh { positions, normals };
+        r.anchor.triangle_index += 100_000;
+        let result = plan_projection(&r, &AtomicBool::new(false));
+        let ProjectionResult::Success(result) = result else {
+            panic!("expected large-mesh projection: {result:?}")
+        };
+        assert_eq!(result.points.len(), 12);
+        assert!(result.points.iter().all(|point| point.anchor.triangle_index >= 100_000));
+        assert!(norm(&sub(&result.points[0].pose.position, &[-4., -3., 0.])) < 1e-10);
     }
     #[test]
     fn reverse_only_changes_tool_normal() {

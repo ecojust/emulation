@@ -31,10 +31,6 @@ export interface SurfacePick extends SurfaceAnchor {
   normal: Vec3;
 }
 export const SURFACE_LIMITS = {
-  fileBytes: 20 * 1024 * 1024,
-  triangles: 100_000,
-  totalTriangles: 200_000,
-  surfaces: 32,
   coordinateMm: 1_000_000,
   minimumDoubleAreaMm2: 1e-10,
   smoothingAngleDegrees: 45,
