@@ -136,6 +136,8 @@ function publishRelease(context) {
   writeFileSync(sums, staged.map(path => `${sha256(readFileSync(path))}  ${basename(path)}`).sort().join('\n') + '\n'); staged.push(sums);
   const intelVerified = selected.some(platform => platform.artifact === 'macOS-x64');
   const notes = [
+    '移除模型导入硬限制：STL／OBJ／GLB不再限制文件大小或三角形数量，也不再限制项目工件数量、总面数或总容量。超过10万面的模型可完整导入、保存和重新打开，无需先简化；同步修复Rust与浏览器路径生成的网格校验，保留几何有效性检查。',
+    '',
     '新增车辆表面矩形投影路径：支持STL／OBJ／GLB导入，并提供原创1:20内置大巴演示模型。点击表面后调整矩形宽高、平面距离与横纵点间距，网格投影到真实三角面并按蛇形排列。',
     '',
     '每个目标的工具Z轴沿表面法向，可反向；首点从局部Z轴0°起按15°搜索可达姿态，后续优先沿用前点角度，保持ABB cfX分支与关节连续性，允许正常robconf象限变化。每段运动验证完成后自动创建独立Path，显示小坐标系，可运行仿真并转换为robtarget程序。',

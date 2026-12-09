@@ -6,7 +6,6 @@ use crate::types::{Pose, Quaternion, Vec3};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub const MAX_SURFACE_TRIANGLES: usize = 100_000;
 pub const MAX_SURFACE_BOUNDARY: usize = 256;
 pub const MAX_SURFACE_POINTS: usize = 256;
 const MAX_WORK: usize = 8_000_000;
@@ -512,12 +511,11 @@ fn validate_request(request: &SurfaceRequest, budget: &mut Budget) -> Checked<()
     let m = &request.mesh;
     if m.positions.is_empty()
         || m.positions.len() % 9 != 0
-        || m.positions.len() / 9 > MAX_SURFACE_TRIANGLES
         || m.normals.len() != m.positions.len()
     {
         return Err(fail(
             "invalid_input",
-            "模型需包含1至100000个有效三角形以及对应顶点法向。",
+            "模型需包含有效三角形以及对应顶点法向。",
         ));
     }
     if !(4..=MAX_SURFACE_POINTS).contains(&request.max_points)

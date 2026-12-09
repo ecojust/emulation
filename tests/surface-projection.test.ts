@@ -57,3 +57,16 @@ describe('rectangle projection geometry', () => {
     for (const mutate of [(r:SurfaceProjectionSuccess)=>{r.points[0].pose.position[2]=1;},(r:SurfaceProjectionSuccess)=>{r.points[0].normal=[0,0,-1];},(r:SurfaceProjectionSuccess)=>{r.points.splice(1,1);},(r:SurfaceProjectionSuccess)=>{r.planePose.position[2]=11;},(r:SurfaceProjectionSuccess)=>{r.points[4].pose.orientation=[0,0,0,1];},(r:SurfaceProjectionSuccess)=>{r.maxOrientationStepDeg=1;}]) {const forged=structuredClone(result);mutate(forged);expect(()=>validateSurfaceProjectionResult(forged,projectionRequest())).toThrow();}
   });
 });
+
+
+it('projects onto meshes beyond 100000 triangles and retains high-index anchors',()=>{
+  const request=projectionRequest(),patch=request.mesh,prefix=100_000;
+  const positions:number[]=[],normals:number[]=[];
+  for(let i=0;i<prefix;i++){positions.push(100,0,0,100,1,0,100,0,1);normals.push(1,0,0,1,0,0,1,0,0);}
+  positions.push(...patch.positions);normals.push(...patch.normals);
+  request.mesh={positions,normals};request.anchor.triangleIndex+=prefix;
+  const result=generate(validateSurfaceProjectionRequest(request));
+  expect(result.points).toHaveLength(12);
+  expect(result.points.every(point=>point.anchor.triangleIndex>=prefix)).toBe(true);
+  expect(result.points[0].pose.position[2]).toBe(0);
+});

@@ -9,7 +9,7 @@ import { validateSceneSurfaces, validateSurfacePickReference } from '../surface/
 import { createDefaultDangerZone, type DangerZoneDraft, type WorkspaceView } from '../workspace/useWorkspace';
 import type { JointAngles, Pose, Vec3 } from '../robot/types';
 
-export const PROJECT_LIMITS = { projects: 128, bytes: 64 * 1024 * 1024, thumbnailBytes: 1024 * 1024, points: 4096, paths: 256, coordinateMm: 1_000_000, cameraUnits: 1000 } as const;
+export const PROJECT_LIMITS = { projects: 128, thumbnailBytes: 1024 * 1024, points: 4096, paths: 256, coordinateMm: 1_000_000, cameraUnits: 1000 } as const;
 export interface ProjectCamera { position: Vec3; target: Vec3 }
 export interface ProjectModelScene { robotPresent: boolean; joints: JointAngles; graph: FrameGraph; program: RobotProgram }
 export interface ProjectScene {
@@ -173,7 +173,6 @@ export function validateSimulationProject(raw: unknown): SimulationProject {
   for (const [id, source] of Object.entries(raw.sources)) { modelId(id); sources[id] = validateSourceProject(source, id); }
   if (raw.thumbnail !== null) validateThumbnail(raw.thumbnail);
   const result: SimulationProject = { schemaVersion: 2, id: raw.id, name, createdAt: raw.createdAt, updatedAt: raw.updatedAt, revision: raw.revision, scene: validateProjectScene(raw.scene), sources, thumbnail: raw.thumbnail };
-  requireValue(new TextEncoder().encode(JSON.stringify(result)).byteLength <= PROJECT_LIMITS.bytes, '项目超过64 MiB');
   return result;
 }
 export function createSimulationProject(name: string, robotId: string, id: string = crypto.randomUUID(), now = new Date().toISOString()): SimulationProject {

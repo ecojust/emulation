@@ -540,3 +540,22 @@ fn tangent_first_boundary_face_fails_before_signum_can_hide_zero_projection() {
         _ => panic!("tangent initial face must fail"),
     }
 }
+
+
+#[test]
+fn mesh_beyond_100000_triangles_preserves_high_index_anchors() {
+    let mut req = plane();
+    let mut positions = [100., 0., 0., 100., 1., 0., 100., 0., 1.].repeat(100_000);
+    let mut normals = [1., 0., 0.].repeat(300_000);
+    positions.extend(req.mesh.positions);
+    normals.extend(req.mesh.normals);
+    req.mesh = SurfaceMesh { positions, normals };
+    for anchor in &mut req.boundary {
+        anchor.triangle_index += 100_000;
+    }
+    let out = success(&req);
+    certify(&req, &out);
+    assert_eq!(out.points.len(), 20);
+    assert!(out.points.iter().all(|point| point.anchor.triangle_index >= 100_000));
+    assert_eq!(out.points[0].pose.position, [0., 0., 0.]);
+}
