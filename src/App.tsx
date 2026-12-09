@@ -38,6 +38,7 @@ import { surfacePathDisabledReason, type ProgramPoint, type ProgramSnapshot } fr
 import type { SceneSurface, SurfacePick } from './surface/types';
 import { validateSceneSurfaces, validateSceneSurface, evaluateSurfaceAnchor, validateSurfacePickReference } from './surface/validation';
 import { surfacePickPose } from './surface/pose';
+import { manualSurfacePickPose } from './surface/manual-picking';
 import { planSurfacePath, surfacePathGeometryReason, type SurfacePathPlan } from './surface/path-planning';
 import SurfaceImportDialog from './surface/SurfaceImportDialog';
 import SurfaceInspector from './surface/SurfaceInspector';
@@ -108,6 +109,8 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
   const [surfaces, setSurfaces] = useState<SceneSurface[]>(() => initialScene?.surfaces ?? []);
   const surfacesRef = useRef(surfaces); surfacesRef.current = surfaces;
   const [surfaceImportOpen, setSurfaceImportOpen] = useState(false);
+  const [manualPausedPathId, setManualPausedPathId] = useState<string | null>(null);
+  const [manualSolvingPathId, setManualSolvingPathId] = useState<string | null>(null);
   const [surfacePickingPathId, setSurfacePickingPathId] = useState<string | null>(null);
   const [surfaceUvPathId, setSurfaceUvPathId] = useState<string | null>(null);
   const [surfacePreview, setSurfacePreview] = useState<SurfacePathPlan | null>(null);
@@ -233,11 +236,13 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
   const moduleGenerationDisabled = !documents.ready || sourceBusy || executing || closeState !== null;
   const sceneZones = useMemo(() => zoneConfiguration.validZones.map(zone => ({ ...zone, name: zones.find(draft => draft.id === zone.id)?.name.trim() || '未命名危险区' })), [zoneConfiguration.validZones, zones]);
   const scenePaths = useMemo(() => program.paths.map(path => ({ id: path.id, name: path.name, selected: selection.kind === 'path' && selection.id === path.id || selectedSurfacePath?.id === path.id,
-    showPointFrames: path.surface?.kind === 'projection', points: path.surface ? path.surface.points.map(point => ({ id: point.id, name: point.name, pose: pathPointToWorld(graph, path.id, point.pose) })) : path.pointIds.flatMap(id => {
+    showPointFrames: path.surface?.kind === 'projection' || path.surface?.kind === 'manual', points: path.surface ? path.surface.points.map(point => ({ id: point.id, name: point.name, pose: pathPointToWorld(graph, path.id, point.pose) })) : path.pointIds.flatMap(id => {
       const point = program.points.find(item => item.id === id);
       return point ? [{ id: point.id, name: point.pointName, pose: pathPointToWorld(graph, path.id, point.pose) }] : [];
     }) })), [program.paths, program.points, selection, selectedSurfacePath, graph]);
   const displayedScenePaths = surfacePreview ? [...scenePaths, { id: 'surface-preview', name: 'UV 预览', selected: true, points: surfacePreview.geometry.points.map((point, index) => ({ id: 'preview-' + index, name: String(index + 1), pose: point.pose })) }] : scenePaths;
+  const manualPickingPath = selectedPath && (!selectedPath.surface && !selectedPath.pointIds.length || selectedPath.surface?.kind === 'manual')
+    && manualPausedPathId !== selectedPath.id && !surfacePickingPathId && !projectionSurfaceId && !surfaceImportOpen && !surfaceUvPathId && !planningPathId ? selectedPath : null;
   const pickingPath = program.paths.find(path => path.id === surfacePickingPathId) ?? null;
   const shownRegion = pickingPath?.surface ?? selectedSurfacePath?.surface;
   const sceneSurfaceRegion = shownRegion?.kind === 'region' ? { points: shownRegion.points.map(point => point.pick), controlIndices: shownRegion.points.flatMap((point, index) => shownRegion.controlPointIds.includes(point.id) ? [index] : []), closed: !surfacePickingPathId } : undefined;
@@ -593,7 +598,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
     if (new TextEncoder().encode(JSON.stringify(next)).length > 48 * 1024 * 1024) throw new Error('当前项目的模型数据超过48 MiB，请精简网格后再导入。');
     setSurfaces(next); surfacesRef.current = next;
     chooseObject({ kind: 'surface', id: value.id }); setSurfaceImportOpen(false);
-    setMessage('已导入 ' + value.name + '。右键 Path 可开始点选表面区域。');
+    setMessage('已导入 ' + value.name + '。选中左侧空 Path，即可在模型上点击添加路径点。');
   }
   function editSurface(id: string, patch: Partial<Pick<SceneSurface, 'name' | 'visible' | 'pose'>>) {
     surfaceEdit(() => {
@@ -626,6 +631,21 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
     setObjectMenu(null); setSurfacePickingPathId(path.id); setMessage('沿模型表面按顺序点选区域边界；拖动视角不会添加点，Esc 结束。');
   }
   function addSurfacePick(pick: SurfacePick) {
+    if (executing || sourceBusy || remoteControl || homeOperation.current || closeAttempt.current.busy || closeState !== null || surfaceOperation.current || jogDragging || jogStatus.pending) return;
+    if (manualPickingPath) {
+      try {
+        const path = manualPickingPath, surface = surfacesRef.current.find(item => item.id === pick.surfaceId);
+        if (!surface) throw new Error('模型已不存在，请重新选择。');
+        const reason = surfacePathGeometryReason(path, graph, surfacesRef.current);
+        if (reason) throw new Error(reason);
+        const previous = path.surface?.points.at(-1);
+        const pose = manualSurfacePickPose(surface, pick, previous ? pathPointToWorld(graph, path.id, previous.pose).orientation : currentPose?.orientation);
+        clearPreview(); cancelInspections();
+        program.appendManualSurfacePoints(path.id, [{ pose: worldPointToPath(graph, path.id, pose), pick }]);
+        setMessage('已添加路径点，Z 轴沿点击三角面的法向。继续点击模型添加，完成后可求解路径。');
+      } catch (error) { setMessage(error instanceof Error ? error.message : '模型取点失败。'); }
+      return;
+    }
     if (projectionSurfaceId && !projectionPick && !executing && !sourceBusy) {
       try {
         const surface = surfacesRef.current.find(item => item.id === projectionSurfaceId);
@@ -646,6 +666,36 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
       setMessage('已添加表面点。沿区域边界继续点选，完成后标记4个角控制点。');
     } catch (error) { setMessage(error instanceof Error ? error.message : '表面点添加失败。'); }
   }
+  async function solveManualPath(pathId: string) {
+    const path = program.paths.find(item => item.id === pathId), data = path?.surface;
+    if (!path || data?.kind !== 'manual' || !robotPresent || executing || sourceBusy || remoteControl || homeOperation.current || closeAttempt.current.busy || surfaceOperation.current) return;
+    const controller = new AbortController(), context = sceneContextRef.current;
+    surfaceOperation.current = controller; setSurfaceBusy(true); setManualSolvingPathId(pathId);
+    clearPreview(); stopJog(); cancelInspections(); setObjectMenu(null);
+    setMessage('正在逐点检查机器人姿态和连接运动…');
+    try {
+      const reason = surfacePathGeometryReason(path, graph, surfacesRef.current);
+      if (reason) throw new Error(reason);
+      const targets = data.points.map(point => pathPointToWorld(graph, pathId, point.pose));
+      const result = await planGrindingPath(makeGrindingRequest({ targets, startJoints: [...displayJoints], orientation: null,
+        allowDetours: false, clearanceMm: 0, speedMmPerSecond: speed }), controller.signal);
+      if (controller.signal.aborted || !alive.current || context !== sceneContextRef.current) throw new Error('场景或路径已改变，本次求解已取消。');
+      if (result.status !== 'success') throw new Error(result.message);
+      if (result.waypoints.length !== targets.length || result.waypoints.some((point, index) => point.targetIndex !== index
+        || Math.hypot(...point.pose.position.map((value, axis) => value - targets[index].position[axis])) > 1e-4
+        || quaternionDistanceDeg(point.pose.orientation, targets[index].orientation) > 1e-4)) throw new Error('求解未保留全部点击目标，请调整起始姿态后重试。');
+      program.resolveSurfacePath(pathId, data.revision, result.waypoints.map((point, index) => ({ pose: data.points[index].pose,
+        joints: point.joints, configuration: point.configuration, speedMmPerSecond: speed, motionRole: 'process' })));
+      setManualPausedPathId(pathId);
+      setMessage('手动路径求解完成，可运行或转换为程序。继续添加或删除点后需重新求解。');
+    } catch (error) { if (alive.current) setMessage(controller.signal.aborted ? '已取消路径求解，已选点保留。' : error instanceof Error ? error.message : '路径求解失败。'); }
+    finally { if (surfaceOperation.current === controller) { surfaceOperation.current = null; if (alive.current) { setSurfaceBusy(false); setManualSolvingPathId(null); } } }
+  }
+  useEffect(() => {
+    if (!manualPickingPath) return;
+    const finish = (event: KeyboardEvent) => { if (event.key === 'Escape') { setManualPausedPathId(manualPickingPath.id); setMessage('已结束模型取点，重新点击左侧 Path 可继续添加。'); } };
+    window.addEventListener('keydown', finish); return () => window.removeEventListener('keydown', finish);
+  }, [manualPickingPath?.id]);
   function setSurfaceControl(pathId: string, pointId: string, enabled: boolean) {
     surfaceEdit(() => { program.setSurfaceControl(pathId, pointId, enabled); });
   }
@@ -711,6 +761,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
     inspectionRun.current?.abort(); collisionRun.current?.abort();
   }
   function chooseObject(next: WorkspaceSelection) {
+    if (next.kind === 'path') setManualPausedPathId(null);
     if (JSON.stringify(selection) === JSON.stringify(next)) return;
     clearPreview(); stopJog(); cancelInspections(); setMessage('');
     if (surfacePickingPathId && !(next.kind === 'path' && next.id === surfacePickingPathId) && !(next.kind === 'surface-point' && program.paths.find(path => path.id === surfacePickingPathId)?.surface?.points.some(point => point.id === next.id))) setSurfacePickingPathId(null);
@@ -759,7 +810,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
     try {
       const path = program.createPath();
       chooseObject({ kind: 'path', id: path.id });
-      setMessage('已创建 ' + path.name + '，右键添加当前点。');
+      setMessage('已创建 ' + path.name + '，点击模型添加路径点，也可右键记录当前机器人姿态。');
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Path 创建失败'); }
   }
   function captureToPath(pathId: string) {
@@ -1111,7 +1162,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
           <RobotScene ref={sceneHandle} initialCamera={initialScene?.camera} robotPresent={robotPresent} model={model} joints={visibleJoints} urdfModel={genericModel ?? undefined} urdfJoints={visibleJoints}
             targetPose={selectedSurfacePoint && selectedSurfacePath ? pathPointToWorld(graph, selectedSurfacePath.id, selectedSurfacePoint.pose) : selectedPointWorld} path={surfacePreview?.motion.path ?? planningPreview?.path ?? EMPTY_PATH}
             showFrames={showFrames} view={view} viewRevision={viewRevision}
-            sceneSurfaces={surfaces} selectedSurfaceId={selectedSurface?.id} surfaceProjection={projectionPreview} surfacePickingEnabled={Boolean(surfacePickingPathId || projectionSurfaceId && !projectionPick) && !executing && !homeBusy && activeView === 'scene'} surfacePickSurfaceId={projectionSurfaceId ?? pickingPath?.surface?.surfaceId} surfaceRegion={sceneSurfaceRegion} onSurfacePick={addSurfacePick} onSelectSurface={id => chooseObject({ kind: 'surface', id })}
+            sceneSurfaces={surfaces} selectedSurfaceId={selectedSurface?.id} surfaceProjection={projectionPreview} surfacePickingEnabled={Boolean(manualPickingPath || surfacePickingPathId || projectionSurfaceId && !projectionPick) && !executing && !sourceBusy && !remoteControl && !homeBusy && closeState === null && activeView === 'scene'} surfacePickContextKey={manualPickingPath?.id ?? surfacePickingPathId ?? projectionSurfaceId} surfacePickSurfaceId={projectionSurfaceId ?? pickingPath?.surface?.surfaceId ?? manualPickingPath?.surface?.surfaceId} surfaceRegion={sceneSurfaceRegion} onSurfacePick={addSurfacePick} onSelectSurface={id => chooseObject({ kind: 'surface', id })}
             jogEnabled={robotPresent && !remoteControl && !homeBusy && selection.kind === 'robot' && activeView === 'scene' && jogEnabled && !executing && !sourceBusy && !poseError}
             jogMode={jogMode} jogSpace={jogSpace} jogPending={jogStatus.pending} jogResetRevision={jogResetRevision}
             onJogStart={beginJog} onJogMove={pose => jogController.current?.update(pose)} onJogEnd={() => setJogDragging(false)}
@@ -1128,6 +1179,8 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
           <div className="viewport-caption"><Icon name="circle" size={9} className="origin-icon"/>基座世界坐标 <code>[{basePose.position.map(value => numberText(value, 2)).join(', ')}]</code></div>
           <div className="scene-legend"><span><Icon name="dot" size={11} className="legend-current"/>当前 TCP</span>{selectedPoint && <span><Icon name="dot" size={11} className="legend-target"/>已记录目标</span>}</div>
         </div>
+        {manualPickingPath && surfaces.some(surface => surface.visible) && !executing && <div className="endpoint-preview-notice surface-picking-notice" role="status" aria-label="模型取点状态"><div><strong>模型取点 · {manualPickingPath.name}</strong><span>点击模型添加路径点，Z 轴沿三角面法向；拖动仅旋转视角，Esc 结束。</span></div><button type="button" className="copy-button" onClick={() => setManualPausedPathId(manualPickingPath.id)}>结束取点</button></div>}
+        {manualSolvingPathId && <div className="endpoint-preview-notice" role="status" aria-label="手动路径求解状态"><span>正在求解路径…</span><button type="button" className="copy-button" onClick={() => surfaceOperation.current?.abort()}>取消求解</button></div>}
         {surfacePickingPathId && <div className="endpoint-preview-notice surface-picking-notice" role="status" aria-label="区域点选状态"><div><strong>点选区域 · {pickingPath?.name}</strong><span>沿同一模型表面依次点击边界，拖动鼠标可旋转视角；按 Esc 结束。</span></div><button type="button" className="copy-button" onClick={() => setSurfacePickingPathId(null)}>结束点选</button></div>}
         {previewSolution && <div className="endpoint-preview-notice" role="status" aria-label="端点预览"><div><strong>正在预览端点姿态</strong><span>预览暂不改写数据；点击“用当前姿态更新点”可保存此候选解。退出预览恢复原机器人姿态。</span><code>{previewSolution.configuration ? 'robconf [' + previewSolution.configuration.join(', ') + ']' : '关节 [' + previewSolution.joints.map(value => numberText(value, 1)).join(', ') + ']°'}</code></div><button type="button" className="copy-button" onClick={() => setEndpointPreview(null)}>退出预览</button></div>}
         <div className="scene-display-options"><label className="frame-toggle"><input type="checkbox" checked={showFrames} onChange={event => setShowFrames(event.target.checked)}/>显示关节坐标系</label></div>
@@ -1175,7 +1228,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
           <p className="field-hint">路径规划会检查机器人和工具包络与禁入区的整段间距。目标点另提供机器人本体端点网格检测。</p>
         </div>}
         {selectedPath && <div className="path-inspector" data-local-pose={JSON.stringify(pathAttachment(graph, selectedPath.id).localPose)} data-world-pose={JSON.stringify(pathWorldPose(graph, selectedPath.id))}><div className="panel-title"><div className="section-number"><Icon name="path" size={14}/></div><h2>{selectedPath.name}</h2></div>
-          <p className="field-hint">{selectedPath.surface ? '表面区域与加工目标保存在此 Path。完成机器人求解后可转换为独立模块。' : '调整机器人姿态后向 Path 添加点。转换为程序会新建独立模块；之后修改 Path 不会覆盖模块。'}</p>
+          <p className="field-hint">{selectedPath.surface ? '表面区域与加工目标保存在此 Path。完成机器人求解后可转换为独立模块。' : '选中空 Path 后点击模型添加路径点，Z 轴沿三角面法向；也可调整机器人姿态后记录当前点。'}</p>
           <AttachmentSelector object={{ kind: 'path', id: selectedPath.id }} parent={pathAttachment(graph, selectedPath.id).parent} frames={graph.frames} onReparent={reparentObject}/>
           {!selectedPath.surface && <button type="button" className="copy-button" disabled={!robotPresent} onClick={() => openPathPlanning(selectedPath.id)}><Icon name="route" size={14}/>路径规划</button>}
           <details className="path-frame-details"><summary>路径坐标与姿态<Icon name="chevron-right" size={13}/></summary><PoseEditor label="路径坐标" value={pathAttachment(graph, selectedPath.id).localPose} onChange={pose => graphEdit(() => frameState.editPath(selectedPath.id, pose))}/><PoseReadout label="路径世界位姿" pose={pathWorldPose(graph, selectedPath.id)}/></details>
@@ -1188,8 +1241,8 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
           <p className="field-hint">{selectedPath.surface ? (selectedPath.surface.kind !== 'region' ? '运行前重新检查每段运动；曲面上的相邻目标由直线连接，连接段可能偏离表面。' : '完成区域点选并标记4个角控制点后，生成新的UV加工路径。') : selectedPath.planning ? '规划路径保留各目标点的位置和姿态；运行前重新验证每段运动与禁入区，转移段不代表贴合工件加工。' : '只运行此路径，开始前逐段检查运动。虚线表示点顺序；使用路径规划可进行整段禁入区检查。'}</p>
           <button type="button" className="text-button" onClick={() => setRemoveObject({ kind: 'path', id: selectedPath.id, modelId: activeModelId })}>删除 Path</button>
         </div>}
-        {(selectedSurfacePath || selectedPath && surfacePickingPathId === selectedPath.id) && <SurfaceRegionInspector path={(selectedSurfacePath ?? selectedPath)!} surfaceName={surfaces.find(surface => surface.id === selectedSurfacePath?.surface?.surfaceId)?.name} selectedPointId={selectedSurfacePoint?.id} picking={surfacePickingPathId === (selectedSurfacePath ?? selectedPath)!.id} disabled={executing || sourceBusy} staleReason={selectedSurfacePath ? surfacePathGeometryReason(selectedSurfacePath, graph, surfaces) : null}
-          onSelectPoint={id => chooseObject({ kind: 'surface-point', id })} onSetControl={(id, enabled) => setSurfaceControl((selectedSurfacePath ?? selectedPath)!.id, id, enabled)} onRemovePoint={id => setRemoveObject({ kind: 'surface-point', id, modelId: activeModelId })} onStartPicking={() => beginSurfacePicking((selectedSurfacePath ?? selectedPath)!.id)} onReset={() => resetSurfaceRegion((selectedSurfacePath ?? selectedPath)!.id)} onFinishPicking={() => setSurfacePickingPathId(null)} onGenerate={() => openSurfaceUv((selectedSurfacePath ?? selectedPath)!.id)}/>}
+        {(selectedSurfacePath || selectedPath && surfacePickingPathId === selectedPath.id) && <SurfaceRegionInspector path={(selectedSurfacePath ?? selectedPath)!} surfaceName={surfaces.find(surface => surface.id === selectedSurfacePath?.surface?.surfaceId)?.name} selectedPointId={selectedSurfacePoint?.id} picking={surfacePickingPathId === (selectedSurfacePath ?? selectedPath)!.id || manualPickingPath?.id === (selectedSurfacePath ?? selectedPath)!.id} disabled={executing || sourceBusy} staleReason={selectedSurfacePath ? surfacePathGeometryReason(selectedSurfacePath, graph, surfaces) : null}
+          onSelectPoint={id => chooseObject({ kind: 'surface-point', id })} onSetControl={(id, enabled) => setSurfaceControl((selectedSurfacePath ?? selectedPath)!.id, id, enabled)} onRemovePoint={id => setRemoveObject({ kind: 'surface-point', id, modelId: activeModelId })} onSolve={() => void solveManualPath((selectedSurfacePath ?? selectedPath)!.id)} onStartPicking={() => { const path = (selectedSurfacePath ?? selectedPath)!; if (path.surface?.kind === 'manual') chooseObject({ kind: 'path', id: path.id }); else beginSurfacePicking(path.id); }} onReset={() => resetSurfaceRegion((selectedSurfacePath ?? selectedPath)!.id)} onFinishPicking={() => { const path = (selectedSurfacePath ?? selectedPath)!; if (path.surface?.kind === 'manual') setManualPausedPathId(path.id); else setSurfacePickingPathId(null); }} onGenerate={() => openSurfaceUv((selectedSurfacePath ?? selectedPath)!.id)}/>}
         {selectedPoint && <TargetInspector modelKey={activeModelId} point={selectedPoint} worldPose={selectedPointWorld!} referenceName={program.paths.find(path => path.id === selectedPoint.pathId)?.name ?? '路径'} updateDisabledReason={pointUpdateDisabledReason} previewing={Boolean(previewSolution)} onUpdate={updatePointFromCurrent}>
           {robotPresent && <section className="endpoint-details"><div className="field-heading"><h3>端点姿态与干涉检测</h3><button type="button" className="text-button" disabled={executing} onClick={() => { cancelInspections(); setInspectionRevision(value => value + 1); }}>重新检查端点解</button></div>
             <p className="field-hint" role="status" aria-label="端点检查状态">{inspection.key !== pointKey || inspection.pending ? '正在检查端点逆解…' : inspection.error || (solutions.length ? '预览仅显示候选姿态，不修改目标点或原机器人姿态。' : '没有找到有效的端点逆解。')}</p>

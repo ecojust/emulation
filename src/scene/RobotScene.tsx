@@ -76,6 +76,7 @@ export interface RobotSceneProps {
   sceneSurfaces?: readonly SceneSurface[];
   selectedSurfaceId?: string | null;
   surfacePickingEnabled?: boolean;
+  surfacePickContextKey?: string | null;
   surfacePickSurfaceId?: string | null;
   surfaceRegion?: SceneSurfaceRegion | null;
   surfaceProjection?: SceneSurfaceProjection | null;
@@ -965,14 +966,14 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
       return local.manipulationTarget === "tcp" && !current.zoneManipulationEnabled && Boolean(current.robotPresent !== false && current.jogEnabled);
     };
     let surfacePointer: { id: number; x: number; y: number; moved: boolean; picking: boolean;
-      surfaceId: string | null; camera: THREE.Vector3; rotation: THREE.Quaternion; focus: THREE.Vector3 } | null = null;
+      surfaceId: string | null; contextKey: string | null; camera: THREE.Vector3; rotation: THREE.Quaternion; focus: THREE.Vector3 } | null = null;
     const clearSurfacePointer = () => { surfacePointer = null; };
     const onPointerDown = (event: PointerEvent) => {
       const current = latest.current;
       surfacePointer = event.button === 0 && event.isPrimary && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
         && local.draggingPointer === null && (current.surfacePickingEnabled || current.onSelectSurface)
         ? { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false, picking: Boolean(current.surfacePickingEnabled),
-          surfaceId: current.surfacePickSurfaceId ?? null, camera: camera.position.clone(), rotation: camera.quaternion.clone(), focus: controls.target.clone() } : null;
+          surfaceId: current.surfacePickSurfaceId ?? null, contextKey: current.surfacePickContextKey ?? null, camera: camera.position.clone(), rotation: camera.quaternion.clone(), focus: controls.target.clone() } : null;
       if (!targetIsEnabled() || (local.manipulationTarget === "tcp" && latest.current.jogPending) || !transform.enabled || event.button !== 0 || local.draggingPointer !== null) return;
       scene.updateMatrixWorld(true);
       transform.pointerHover(pointer(event));
@@ -1006,6 +1007,7 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
       const current = latest.current;
       if (event.type !== 'pointercancel' && event.button === 0 && started?.id === event.pointerId && !started.moved
         && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && local.draggingPointer === null
+        && started.contextKey === (current.surfacePickContextKey ?? null)
         && started.picking === Boolean(current.surfacePickingEnabled) && started.surfaceId === (current.surfacePickSurfaceId ?? null)
         && Math.hypot(event.clientX - started.x, event.clientY - started.y) <= 3
         && camera.position.distanceToSquared(started.camera) < 1e-14 && controls.target.distanceToSquared(started.focus) < 1e-14

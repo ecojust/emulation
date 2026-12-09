@@ -7,6 +7,7 @@ import { activeToolTcpPose, pathPointToWorld, robotBaseWorldPose, type FrameGrap
 import type { ProgramPath } from '../workspace/program';
 import { validateSurfacePath, validateSurfaceUvSettings } from '../workspace/surface-path';
 import { generateSurfacePath } from './generate';
+import { manualSurfaceNormal } from './manual-picking';
 import { validateSurfaceRequest, validateSurfaceResult } from './generation-validation';
 import type { SurfaceRequest, SurfaceSuccess } from './generation-types';
 import type { SceneSurface } from './types';
@@ -52,7 +53,8 @@ export function surfacePathGeometryReason(path: ProgramPath, graph: FrameGraph, 
       validateSurfacePickReference(point.pick, surface);
       const actual = evaluateSurfaceAnchor(surface, point.pick), world = pathPointToWorld(graph, path.id, point.pose);
       if (distance(world.position, actual.position) > 1e-4) return '路径点已离开其模型表面，请重新点选区域。';
-      const expected = actual.normal.map(value => value * sign);
+      const normal = region.kind === 'manual' ? manualSurfaceNormal(surface, point.pick.triangleIndex) : actual.normal;
+      const expected = normal.map(value => value * sign);
       if (distance(toolZ(world), expected) > 1e-5) return '路径点的工具 Z 轴与模型表面法向不一致，请重新生成。';
     }
     return null;
