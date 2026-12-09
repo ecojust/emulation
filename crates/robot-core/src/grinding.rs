@@ -20,6 +20,7 @@ use crate::math::{
 use crate::model::get_robot_model;
 use crate::types::{JointAngles, Mat4, MotionSample, Pose, Quaternion, RobConf, Vec3};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const MAX_TARGETS: usize = 256;
@@ -1090,88 +1091,203 @@ fn roll_pose(pose: &Pose, roll: f64) -> Checked<Pose> {
         &rotation(&[0., 0., 1.], roll),
     )) })
 }
-fn rolls() -> Vec<f64> {
-    let mut values = vec![0.];
-    for i in 1..12 { values.extend([15. * i as f64, -15. * i as f64]); }
-    values.push(180.);
-    values
-}
+/// Endpoint alternatives are never pruned by branch or by a beam width. A node
+/// includes actual joint turns, so equivalent TCP poses remain distinct nodes.
+const MAX_AUTO_GRAPH_CHECKS: usize = 5_000_000;
 #[derive(Clone)]
-struct AutoState { state: SearchState, roll: f64, branch: i32 }
-fn prune_auto(mut states: Vec<AutoState>) -> Vec<AutoState> {
-    states.sort_by(|a,b| a.state.cost.total_cmp(&b.state.cost).then_with(||compare_joints(&a.state.current,&b.state.current)));
-    let mut kept: Vec<AutoState> = Vec::new();
-    // Preserve roll diversity before filling with full-turn joint alternatives.
-    for distinct_roll in [true,false] { for candidate in &states {
-        if kept.iter().filter(|s|s.branch==candidate.branch).count() >= 2
-            || kept.iter().any(|s|same_joints(&s.state.current,&candidate.state.current))
-            || distinct_roll && kept.iter().any(|s|s.branch==candidate.branch&&s.roll==candidate.roll) { continue; }
-        kept.push(candidate.clone());
-    }}
-    kept
+struct AutoCandidate {
+    pose: Pose,
+    joints: JointAngles,
+    configuration: RobConf,
+    roll: f64,
 }
-/// Compare competing complete path prefixes per physical ABB branch. First-point
-/// IK may choose a new branch; subsequent certified MoveL legs cannot switch it.
-fn auto_search<F: FnMut() -> bool>(context: &mut Context, cancel: &mut F) -> Checked<SearchState> {
+type AutoEdge = (usize, usize, usize); // target layer, parent index, child index
+
+fn add_auto_candidates<F: FnMut() -> bool>(
+    context: &mut Context,
+    layers: &mut [Vec<AutoCandidate>],
+    failures: &mut [GrindingFailure],
+    new_rolls: &[f64],
+    cancel: &mut F,
+) -> Checked<()> {
     let model = match &context.request.robot {
         GrindingRobot::Abb { model_id } => get_robot_model(model_id).unwrap(),
         _ => return Err(fail("invalid_input", "自动调整 robconf 目前仅支持 ABB。")),
     };
-    let mut beam = Vec::new();
-    let mut failure = fail("unreachable", "有界 Z 轴旋转搜索未找到整条路径连续的 robconf。");
-    for roll in rolls() {
-        let pose = roll_pose(&context.request.targets[0],roll)?;
-        let target = matrix_pose(&multiply_matrices(&multiply_matrices(&context.base_inverse,&pose_matrix(&pose)?),&context.tool_inverse));
-        if cancel() { return Err(cancelled()); }
-        context.ik_calls += 1;
-        if context.ik_calls > MAX_IK_CALLS { return Err(fail("resource_limit", "路径搜索达到逆解预算。")); }
-        for solution in inverse_kinematics_cancellable(&model,&target,&context.request.start_joints,&mut *cancel).map_err(|_|cancelled())? {
-            match context.certify(&solution.joints,&solution.joints,0,None,cancel) {
-                Ok(()) => (), Err(error) if retryable(&error) => { failure=error; continue; }, Err(error) => return Err(error),
+    for (index, layer) in layers.iter_mut().enumerate() {
+        for &roll in new_rolls {
+            if cancel() { return Err(cancelled()); }
+            let pose = if roll == 0. {
+                context.request.targets[index]
+            } else { roll_pose(&context.request.targets[index], roll)? };
+            let target = matrix_pose(&multiply_matrices(
+                &multiply_matrices(&context.base_inverse, &pose_matrix(&pose)?), &context.tool_inverse));
+            context.ik_calls += 1;
+            if context.ik_calls > MAX_IK_CALLS {
+                return Err(fail("resource_limit", "路径搜索达到逆解预算，未返回部分路径。"));
             }
-            let actual=context.tcp(&solution.joints,cancel)?;
-            if norm(&sub(&actual.position,&pose.position))>0.002 || quaternion_distance_deg(&actual.orientation,&pose.orientation)>0.002 { continue; }
-            beam.push(AutoState { roll, branch:solution.configuration[3], state:SearchState {
-                current:solution.joints,
-                path:vec![MotionSample {t:0.,pose:actual,joints:solution.joints},MotionSample {t:0.001,pose:actual,joints:solution.joints}],
-                waypoints:vec![GrindingWaypoint {pose,joints:solution.joints,configuration:Some(solution.configuration),target_index:Some(0),kind:"transfer".into()}],
-                duration:0.001,length:0.,cost:roll.abs()*0.05+joint_cost(&context.request.start_joints,&solution.joints)*0.001,used_detour:false,
-            }});
-        }
-        beam=prune_auto(beam);
-    }
-    if beam.is_empty() { failure.failed_target=Some(0); return Err(failure); }
-    for index in 1..context.request.targets.len() {
-        let mut next=Vec::new();
-        for parent in &beam {
-            let mut candidate_rolls=vec![parent.roll];
-            candidate_rolls.extend(rolls().into_iter().filter(|r|*r!=parent.roll));
-            candidate_rolls.sort_by(|a,b|(a-parent.roll).abs().total_cmp(&(b-parent.roll).abs()));
-            let mut accepted=0;
-            for roll in candidate_rolls {
-                let pose=roll_pose(&context.request.targets[index],roll)?;
-                let legs=match context.legs(parent.state.current,pose,false,cancel) {
-                    Ok(legs)=>legs,Err(error) if retryable(&error)=>{failure=error;continue;},Err(error)=>return Err(error),
-                };
-                let had_legs=!legs.is_empty();
-                for leg in legs {
-                    if parent.state.path.len()+leg.samples.len()>MAX_RETURN_SAMPLES { failure=fail("sample_limit","整条路径超过采样上限。");continue; }
-                    let mut state=parent.state.clone();
-                    let endpoint=leg.samples.last().unwrap();
-                    state.current=endpoint.joints;
-                    state.waypoints.push(GrindingWaypoint {pose,joints:endpoint.joints,configuration:context.config(&endpoint.joints)?,target_index:Some(index),kind:"process".into()});
-                    for mut sample in leg.samples { sample.t=state.duration+sample.t*leg.duration;state.path.push(sample); }
-                    state.duration+=leg.duration;state.length+=leg.length;state.cost+=leg.cost+(roll-parent.roll).abs()*0.05;
-                    next.push(AutoState {state,roll,branch:parent.branch});
+            // Same complete analytic IK enumeration as the endpoint inspector.
+            for solution in inverse_kinematics_cancellable(&model, &target,
+                &context.request.start_joints, &mut *cancel).map_err(|_| cancelled())? {
+                if layer.iter().any(|old| same_joints(&old.joints, &solution.joints)) { continue; }
+                match context.certify(&solution.joints, &solution.joints, 0, None, cancel) {
+                    Ok(()) => (),
+                    Err(error) if retryable(&error) => { failures[index] = error; continue; }
+                    Err(error) => return Err(error),
                 }
-                if had_legs { accepted+=1; if accepted>=1 {break;} }
+                let actual = context.tcp(&solution.joints, cancel)?;
+                if norm(&sub(&actual.position, &pose.position)) > 0.002
+                    || quaternion_distance_deg(&actual.orientation, &pose.orientation) > 0.002 { continue; }
+                layer.push(AutoCandidate { pose, joints: solution.joints,
+                    configuration: solution.configuration, roll });
             }
-            next=prune_auto(next);
         }
-        if next.is_empty() { failure.failed_target=Some(index);return Err(failure); }
-        beam=next;
     }
-    Ok(prune_auto(beam).remove(0).state)
+    Ok(())
+}
+
+/// Find the least-cost whole candidate combination. Segment certificates are
+/// evaluated lazily; a failed edge is removed and the complete graph is searched
+/// again, including alternatives that are locally more expensive.
+fn auto_combination<F: FnMut() -> bool>(
+    layers: &[Vec<AutoCandidate>], start: &JointAngles, blocked: &HashSet<AutoEdge>,
+    graph_checks: &mut usize, cancel: &mut F,
+) -> Checked<Vec<usize>> {
+    let mut costs: Vec<f64> = layers[0].iter().map(|candidate|
+        candidate.roll.abs() * 0.05 + joint_cost(start, &candidate.joints) * 0.001).collect();
+    let mut parents: Vec<Vec<usize>> = vec![vec![]];
+    for index in 1..layers.len() {
+        if cancel() { return Err(cancelled()); }
+        let mut next = vec![f64::INFINITY; layers[index].len()];
+        let mut preceding = vec![usize::MAX; layers[index].len()];
+        for (child_index, child) in layers[index].iter().enumerate() {
+            if cancel() { return Err(cancelled()); }
+            for (parent_index, parent) in layers[index - 1].iter().enumerate() {
+                *graph_checks += 1;
+                if *graph_checks > MAX_AUTO_GRAPH_CHECKS {
+                    return Err(fail("resource_limit", "端点组合搜索达到预算，未返回部分路径。"));
+                }
+                if !costs[parent_index].is_finite() || blocked.contains(&(index, parent_index, child_index))
+                    || parent.configuration[3] != child.configuration[3]
+                    || parent.joints.iter().zip(&child.joints).any(|(a,b)| (a-b).abs() > 180. + 1e-8) { continue; }
+                let cost = costs[parent_index] + joint_cost(&parent.joints, &child.joints)
+                    + (parent.roll - child.roll).abs() * 0.05;
+                if cost < next[child_index] {
+                    next[child_index] = cost;
+                    preceding[child_index] = parent_index;
+                }
+            }
+        }
+        if !next.iter().any(|cost| cost.is_finite()) {
+            let mut error = fail("configuration_change", "无碰撞端点解之间没有姿态连续的完整组合。");
+            error.failed_target = Some(index);
+            return Err(error);
+        }
+        costs = next;
+        parents.push(preceding);
+    }
+    let mut selected = vec![0; layers.len()];
+    selected[layers.len() - 1] = costs.iter().enumerate()
+        .min_by(|a,b| a.1.total_cmp(b.1)).map(|(index,_)|index)
+        .ok_or_else(|| fail("unreachable", "目标点没有无碰撞逆解。"))?;
+    for index in (1..layers.len()).rev() { selected[index - 1] = parents[index][selected[index]]; }
+    Ok(selected)
+}
+
+fn auto_leg<F: FnMut() -> bool>(
+    context: &mut Context, parent: &AutoCandidate, child: &AutoCandidate, cancel: &mut F,
+) -> Checked<Leg> {
+    let mut leg = context.legs(parent.joints, child.pose, false, cancel)?.into_iter()
+        .filter(|leg| same_joints(&leg.samples.last().unwrap().joints, &child.joints))
+        .min_by(|a,b|a.cost.total_cmp(&b.cost))
+        .ok_or_else(|| fail("configuration_change", "连接运动未到达已筛选的端点关节解。"))?;
+    let count = leg.samples.len();
+    let previous = if count > 1 { leg.samples[count-2].clone() }
+        else { MotionSample {t:0.,pose:context.tcp(&parent.joints,cancel)?,joints:parent.joints} };
+    // Use the exact graph node for the next cached edge, and recertify the last
+    // segment rather than silently snapping an approximately matching IK result.
+    if previous.joints.iter().zip(&child.joints).any(|(a,b)| (a-b).abs() > MAX_JOINT_STEP_DEG + 1e-8) {
+        return Err(fail("configuration_change", "相邻采样关节变化超过15°，不能连接选定端点。"));
+    }
+    context.certify(&previous.joints, &child.joints, 0,
+        Some((&previous.pose.orientation, &child.pose.orientation)), cancel)?;
+    for j in 0..6 {
+        leg.duration = leg.duration.max((child.joints[j]-previous.joints[j]).abs()
+            / context.speed_limits[j] * count as f64);
+    }
+    let last = leg.samples.last_mut().unwrap();
+    last.joints = child.joints;
+    last.pose = context.tcp(&child.joints,cancel)?;
+    Ok(leg)
+}
+
+fn auto_search<F: FnMut() -> bool>(context: &mut Context, cancel: &mut F) -> Checked<SearchState> {
+    let mut layers = vec![Vec::new(); context.request.targets.len()];
+    let mut failures = vec![fail("unreachable", "目标点没有无碰撞逆解。"); layers.len()];
+    let mut blocked = HashSet::new();
+    let mut certified: HashMap<AutoEdge, Leg> = HashMap::new();
+    let mut graph_checks = 0;
+    let mut failure = fail("unreachable", "有界 RZ 搜索未找到无碰撞且姿态连续的完整路径。");
+    // Original poses get a complete candidate/combination pass before any RZ
+    // change. Expand the roll radius only when that pass has no complete path.
+    for radius in 0..=12 {
+        let new_rolls = if radius == 0 { vec![0.] } else if radius == 12 {vec![180.]}
+            else { vec![radius as f64*15., -(radius as f64)*15.] };
+        add_auto_candidates(context, &mut layers, &mut failures, &new_rolls, cancel)?;
+        if let Some(index) = layers.iter().position(|layer|layer.is_empty()) {
+            failure = failures[index].clone(); failure.failed_target = Some(index); continue;
+        }
+        loop {
+            let selected = match auto_combination(&layers, &context.request.start_joints,
+                &blocked, &mut graph_checks, cancel) {
+                Ok(selected) => selected,
+                Err(error) if retryable(&error) => {
+                    // Keep a segment's concrete collision reason if it caused
+                    // the graph to disconnect; otherwise report the graph gap.
+                    if failure.failed_target != error.failed_target { failure = error; }
+                    break;
+                }
+                Err(error) => return Err(error),
+            };
+            let mut complete = true;
+            for index in 1..layers.len() {
+                let key = (index, selected[index-1], selected[index]);
+                if certified.contains_key(&key) { continue; }
+                match auto_leg(context, &layers[index-1][selected[index-1]], &layers[index][selected[index]], cancel) {
+                    Ok(leg) => { certified.insert(key, leg); }
+                    Err(mut error) if retryable(&error) => {
+                        error.failed_target = Some(index); failure = error; blocked.insert(key); complete = false; break;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            if !complete { continue; }
+            let first = &layers[0][selected[0]];
+            let actual = context.tcp(&first.joints,cancel)?;
+            let mut state = SearchState {current:first.joints,
+                path:vec![MotionSample {t:0.,pose:actual,joints:first.joints},MotionSample {t:0.001,pose:actual,joints:first.joints}],
+                waypoints:vec![GrindingWaypoint {pose:first.pose,joints:first.joints,configuration:Some(first.configuration),target_index:Some(0),kind:"transfer".into()}],
+                duration:0.001,length:0.,cost:first.roll.abs()*0.05+joint_cost(&context.request.start_joints,&first.joints)*0.001,used_detour:false};
+            for index in 1..layers.len() {
+                if cancel() { return Err(cancelled()); }
+                let candidate = &layers[index][selected[index]];
+                let leg = &certified[&(index,selected[index-1],selected[index])];
+                if state.path.len()+leg.samples.len() > MAX_RETURN_SAMPLES {
+                    return Err(fail("resource_limit", "整条路径超过采样上限，未返回部分路径。"));
+                }
+                state.current = candidate.joints;
+                state.waypoints.push(GrindingWaypoint {pose:candidate.pose,joints:candidate.joints,
+                    configuration:Some(candidate.configuration),target_index:Some(index),kind:"process".into()});
+                for sample in &leg.samples { let mut sample = sample.clone(); sample.t=state.duration+sample.t*leg.duration;state.path.push(sample); }
+                state.duration+=leg.duration;state.length+=leg.length;state.cost+=leg.cost;
+                if !state.duration.is_finite() || !state.length.is_finite() || !state.cost.is_finite() {
+                    return Err(fail("resource_limit", "累计路径长度或时间超过数值范围。"));
+                }
+            }
+            return Ok(state);
+        }
+    }
+    Err(failure)
 }
 fn run<F: FnMut() -> bool>(request: &GrindingRequest, cancel: &mut F) -> Checked<GrindingSuccess> {
     if cancel() {
@@ -1227,7 +1343,7 @@ fn run<F: FnMut() -> bool>(request: &GrindingRequest, cancel: &mut F) -> Checked
         previous = sample.t;
     }
     let mut warnings = vec!["输入目标的位置和姿态保持不变；使用有界候选搜索选择连续关节路径，不保证全局最优或穷举全部解。".into(), "已验证声明的机器人／工具保守包络与禁入区在关节插值全程分离；姿态跟随目标间的四元数插值；所选模型使用实际三角网格与保守包络检查；未包含自碰撞、工艺接触、控制器或动力学验收。".into()];
-    if request.auto_adjust { warnings[0]="自动调整保留目标位置和工具 Z 轴，按 15° 离散滚转搜索并跨整条路径选择连续 cfX；允许 cf1/cf4/cf6 正常象限变化。路径从所选首点开始，不包含当前姿态到首点的接近运动；有界搜索不保证找到所有可行解。".into(); }
+    if request.auto_adjust { warnings[0]="先逐点筛选原姿态的无碰撞 robconf 并搜索完整连续组合；无解时才按 15° 扩展局部 RZ 旋转并重复筛选。保留目标位置和工具 Z 轴、实际关节连续及 cfX，允许 cf1/cf4/cf6 正常象限变化。路径从所选首点开始，不包含当前姿态到首点的接近运动；有界搜索不保证找到所有可行解。".into(); }
     if found.used_detour {
         warnings.push(
             "绕行点为转移运动，须在加工工艺中关闭打磨接触；不得将绕行当作表面加工轨迹。".into(),
@@ -1312,4 +1428,51 @@ pub(crate) fn pendant_step<F: FnMut() -> bool>(
     };
     if cancel() { return Err(cancelled()); }
     Ok(JogSuccess { joints, pose })
+}
+
+#[cfg(test)]
+mod auto_candidate_tests {
+    use super::*;
+
+    fn candidate(turn: f64) -> AutoCandidate {
+        AutoCandidate {
+            pose: Pose { position: [0.;3], orientation: [1.,0.,0.,0.] },
+            joints: [0.,0.,0.,turn,0.,0.], configuration: [0,0,0,0], roll: 0.,
+        }
+    }
+
+    #[test]
+    fn full_path_search_keeps_a_third_same_branch_alternative() {
+        // The two locally closest alternatives cannot connect to the last
+        // point without a >180-degree turn. Keeping two per branch loses it.
+        let layers = vec![vec![candidate(0.),candidate(50.),candidate(200.)],
+            vec![candidate(350.)]];
+        let selected = auto_combination(&layers, &[0.;6], &HashSet::new(), &mut 0, &mut ||false).unwrap();
+        assert_eq!(selected, vec![2,0]);
+    }
+
+    #[test]
+    fn a_failed_connection_reopens_an_earlier_endpoint_choice() {
+        let layers = vec![vec![candidate(0.),candidate(10.)],vec![candidate(0.)],vec![candidate(0.)]];
+        let blocked = HashSet::from([(1,0,0)]);
+        assert_eq!(auto_combination(&layers, &[0.;6], &blocked, &mut 0, &mut ||false).unwrap(),vec![1,0,0]);
+    }
+
+    #[test]
+    fn equivalent_angles_do_not_hide_full_turn_discontinuities() {
+        let layers = vec![vec![candidate(0.)],vec![candidate(360.)]];
+        let error = auto_combination(&layers, &[0.;6], &HashSet::new(), &mut 0, &mut ||false).unwrap_err();
+        assert_eq!(error.code,"configuration_change");
+        assert_eq!(error.failed_target,Some(1));
+    }
+
+    #[test]
+    fn candidate_graph_cancellation_and_budget_are_terminal() {
+        let layers = vec![vec![candidate(0.)],vec![candidate(1.)]];
+        let error = auto_combination(&layers, &[0.;6], &HashSet::new(), &mut 0, &mut ||true).unwrap_err();
+        assert_eq!(error.code,"cancelled");
+        let mut checks = MAX_AUTO_GRAPH_CHECKS;
+        let error = auto_combination(&layers, &[0.;6], &HashSet::new(), &mut checks, &mut ||false).unwrap_err();
+        assert_eq!(error.code,"resource_limit");
+    }
 }

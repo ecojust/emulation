@@ -612,3 +612,35 @@ fn imported_tool_envelope_is_opt_in_for_processing_contact() {
     r.check_tool=true;
     assert_eq!(failure(&r).code,"collision");
 }
+
+#[test]
+fn auto_adjust_preserves_original_orientations_before_trying_rz() {
+    let mut r=request();r.auto_adjust=true;r.orientation=None;r.allow_detours=false;
+    let model=get_robot_model("irb1100-4-0.58").unwrap();
+    r.start_joints=[0.,20.,-30.,0.,-40.,0.];
+    r.targets=(0..3).map(|i|forward_kinematics(&model,&[i as f64,20.,-30.,0.,40.,0.]).unwrap().pose).collect();
+    let before=r.clone();
+    let result=success(&r);
+    assert_eq!(r,before);
+    for (actual,original) in result.waypoints.iter().zip(&r.targets) {
+        assert_eq!(actual.pose.orientation,original.orientation);
+        assert_eq!(actual.pose.position,original.position);
+    }
+}
+
+#[test]
+fn auto_adjust_reports_a_blocked_later_endpoint_without_a_partial_path() {
+    let mut r=request();r.auto_adjust=true;r.orientation=None;r.allow_detours=false;
+    let model=get_robot_model("irb1100-4-0.58").unwrap();
+    let first=forward_kinematics(&model,&READY).unwrap().pose;
+    let second=forward_kinematics(&model,&[60.,20.,-30.,0.,40.,0.]).unwrap().pose;
+    r.targets=vec![first,second];
+    r.check_robot=false;r.check_tool=true;
+    let [x,y,z]=second.position;
+    r.collision_meshes=vec![emulation_core::grinding_collision::GrindingCollisionMesh {
+        id:"endpoint-blocker".into(),positions:vec![x-10.,y-10.,z,x+10.,y-10.,z,x,y+10.,z]
+    }];
+    let result=failure(&r);
+    assert_eq!(result.code,"collision");
+    assert_eq!(result.failed_target,Some(1));
+}

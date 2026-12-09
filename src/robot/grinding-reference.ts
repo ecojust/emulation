@@ -239,61 +239,110 @@ function search(context:Context,initial:SearchState,explore:boolean):SearchState
   }
   if(!beam.length)fail('unreachable','未找到完整路径。');return beam[0];
 }
-/** Deterministic finite roll search. Keep competing full-path prefixes per ABB branch. */
-const ROLLS = [0, ...Array.from({length:11},(_,i)=>[15*(i+1),-15*(i+1)]).flat(),180];
-const rollPose = (pose:Pose,roll:number):Pose => ({position:[...pose.position],orientation:matrixToQuaternion(multiplyMatrices(quaternionToMatrix(pose.orientation),rotation([0,0,1],roll)))});
-interface AutoState { state:SearchState; roll:number; branch:number }
-function pruneAuto(states:AutoState[]):AutoState[] {
-  states.sort((a,b)=>a.state.cost-b.state.cost||compareJoints(a.state.current,b.state.current));
-  const kept:AutoState[]=[];
-  // Prefer different rolls within each branch; only fill with full-turn joint
-  // alternatives when that branch has no second feasible roll.
-  for(const distinctRoll of [true,false]) for(const candidate of states) {
-    if(kept.filter(item=>item.branch===candidate.branch).length>=2 || kept.some(item=>sameJoints(item.state.current,candidate.state.current))
-      || distinctRoll && kept.some(item=>item.branch===candidate.branch&&item.roll===candidate.roll))continue;
-    kept.push(candidate);
-  }
-  return kept;
-}
+/** Endpoint layers keep every collision-free IK solution, including full turns.
+ * Search the unmodified poses first; only a failed complete graph enables RZ. */
+const rollPose = (pose:Pose,roll:number):Pose => ({position:[...pose.position],orientation:roll===0 ? [...pose.orientation] : matrixToQuaternion(multiplyMatrices(quaternionToMatrix(pose.orientation),rotation([0,0,1],roll)))});
+interface AutoCandidate { pose:Pose; joints:JointAngles; configuration:RobConf; roll:number }
+const MAX_AUTO_GRAPH_CHECKS = 5_000_000;
 function autoSearch(context:Context):SearchState {
   const request=context.request;
   if(request.robot.kind!=='abb')return fail('invalid_input','自动调整 robconf 目前仅支持 ABB。');
   const model=getRobotModel(request.robot.modelId);
-  let beam:AutoState[]=[],failure=new PlanningFailure('unreachable','有界 Z 轴旋转搜索未找到整条路径连续的 robconf。');
-  for(const roll of ROLLS) {
-    const pose=rollPose(request.targets[0],roll);
-    const target=matrixPose(multiplyMatrices(multiplyMatrices(context.baseInverse,poseMatrix(pose)),context.toolInverse));
-    context.check();if(++context.ikCalls>LIMIT.ikCalls)fail('resource_limit','路径搜索达到逆解预算。');
-    for(const solution of inverseKinematics(model,target,request.startJoints)) {
-      try {context.certify(solution.joints,solution.joints);}catch(error){if(retryable(error)){failure=error;continue;}throw error;}
-      const actual=context.tcp(solution.joints);
-      if(norm(actual.position.map((v,i)=>v-pose.position[i]))>0.002||quaternionDistanceDeg(actual.orientation,pose.orientation)>0.002)continue;
-      beam.push({roll,branch:solution.configuration[3],state:{current:solution.joints,path:[{t:0,pose:actual,joints:solution.joints},{t:0.001,pose:actual,joints:solution.joints}],waypoints:[{pose,joints:solution.joints,configuration:solution.configuration,targetIndex:0,kind:'transfer'}],duration:0.001,length:0,cost:Math.abs(roll)*0.05+jointCost(request.startJoints,solution.joints)*0.001,usedDetour:false}});
-    }
-    beam=pruneAuto(beam);
-  }
-  if(!beam.length){failure.failedTarget=0;throw failure;}
-  for(let index=1;index<request.targets.length;index++) {
-    let next:AutoState[]=[];
-    for(const parent of beam) {
-      const candidateRolls=[parent.roll,...ROLLS.filter(roll=>roll!==parent.roll)].sort((a,b)=>Math.abs(a-parent.roll)-Math.abs(b-parent.roll));
-      let accepted=0;
-      for(const roll of candidateRolls) {
-        const pose=rollPose(request.targets[index],roll);
-        let legs:Leg[];
-        try { legs=context.legs(parent.state.current,pose,false); }catch(error){if(retryable(error)){failure=error;continue;}throw error;}
-        for(const leg of legs) {
-          if(parent.state.path.length+leg.samples.length>LIMIT.samples){failure=new PlanningFailure('sample_limit','整条路径超过采样上限。');continue;}
-          const state=parent.state,endpoint=leg.samples.at(-1)!;
-          next.push({roll,branch:parent.branch,state:{current:endpoint.joints,path:[...state.path,...leg.samples.map(sample=>({...sample,t:state.duration+sample.t*leg.duration}))],waypoints:[...state.waypoints,{pose,joints:endpoint.joints,configuration:context.config(endpoint.joints),targetIndex:index,kind:'process'}],duration:state.duration+leg.duration,length:state.length+leg.length,cost:state.cost+leg.cost+Math.abs(roll-parent.roll)*0.05,usedDetour:false}});
-        }
-        if(legs.length&&++accepted>=1)break;
+  const layers:AutoCandidate[][]=request.targets.map(()=>[]);
+  const endpointErrors=request.targets.map((_,index)=>new PlanningFailure('unreachable','目标点没有无碰撞的有效逆解。',index));
+  const blocked=new Set<string>(), certified=new Map<string,Leg>();
+  let graphChecks=0, failure=new PlanningFailure('configuration_change','无碰撞端点解之间没有姿态连续的完整路径。');
+  const key=(index:number,parent:number,child:number)=>`${index}/${parent}/${child}`;
+
+  function addRolls(rolls:number[]) {
+    for(const [index,input] of request.targets.entries()) for(const roll of rolls) {
+      context.check();
+      const pose=rollPose(input,roll);
+      const target=matrixPose(multiplyMatrices(multiplyMatrices(context.baseInverse,poseMatrix(pose)),context.toolInverse));
+      if(++context.ikCalls>LIMIT.ikCalls)fail('resource_limit','路径搜索达到逆解预算。');
+      for(const solution of inverseKinematics(model,target,request.startJoints)) {
+        context.check();
+        if(layers[index].some(old=>sameJoints(old.joints,solution.joints)))continue;
+        try {context.certify(solution.joints,solution.joints);}catch(error){if(retryable(error)){error.failedTarget=index;endpointErrors[index]=error;continue;}throw error;}
+        const actual=context.tcp(solution.joints);
+        if(norm(actual.position.map((v,i)=>v-pose.position[i]))>0.002||quaternionDistanceDeg(actual.orientation,pose.orientation)>0.002)continue;
+        layers[index].push({pose,joints:solution.joints,configuration:solution.configuration,roll});
       }
-      next=pruneAuto(next);
     }
-    if(!next.length){failure.failedTarget=index;throw failure;}beam=next;
   }
-  return pruneAuto(beam)[0].state;
+  // Find the cheapest full sequence, never dropping an endpoint because another
+  // candidate of the same branch happens to be cheaper at an earlier point.
+  function sequence():number[]|null {
+    const empty=layers.findIndex(layer=>!layer.length);
+    if(empty>=0){failure=endpointErrors[empty];return null;}
+    let costs=layers[0].map(candidate=>Math.abs(candidate.roll)*0.05+jointCost(request.startJoints,candidate.joints)*0.001);
+    const parents:number[][]=[[]];
+    for(let index=1;index<layers.length;index++) {
+      const next=layers[index].map(()=>Infinity), previous=layers[index].map(()=>-1);
+      for(let child=0;child<layers[index].length;child++) {
+        context.check(); const to=layers[index][child];
+        for(let parent=0;parent<layers[index-1].length;parent++) {
+          if(++graphChecks>MAX_AUTO_GRAPH_CHECKS)fail('resource_limit','端点组合搜索达到预算，未返回部分路径。');
+          if(!Number.isFinite(costs[parent])||blocked.has(key(index,parent,child)))continue;
+          const from=layers[index-1][parent];
+          if(from.configuration[3]!==to.configuration[3]||from.joints.some((v,j)=>Math.abs(v-to.joints[j])>180+1e-8))continue;
+          const cost=costs[parent]+jointCost(from.joints,to.joints)+Math.abs(to.roll-from.roll)*0.05;
+          if(cost<next[child]){next[child]=cost;previous[child]=parent;}
+        }
+      }
+      if(next.every(cost=>!Number.isFinite(cost))){
+        if(failure.failedTarget!==index)failure=new PlanningFailure('configuration_change','无碰撞端点解之间没有姿态连续的完整组合。',index);
+        return null;
+      }
+      costs=next;parents.push(previous);
+    }
+    let last=0;for(let i=1;i<costs.length;i++)if(costs[i]<costs[last])last=i;
+    const result=[last];for(let index=layers.length-1;index>0;index--)result.unshift(parents[index][result[0]]);
+    return result;
+  }
+  function edge(index:number,parent:number,child:number):Leg|null {
+    const id=key(index,parent,child),cached=certified.get(id);if(cached)return cached;
+    const from=layers[index-1][parent],to=layers[index][child];
+    try {
+      const legs=context.legs(from.joints,to.pose,false);
+      const leg=legs.find(candidate=>sameJoints(candidate.samples.at(-1)!.joints,to.joints));
+      if(!leg)throw new PlanningFailure('configuration_change','连接运动没有到达选定的端点关节解。');
+      // Cache edges with exact canonical endpoints: joining two valid edges
+      // must not introduce an unverified numerical seam or a different turn.
+      const prior=leg.samples.at(-2),previous=prior?.joints??from.joints;
+      if(previous.some((v,j)=>Math.abs(v-to.joints[j])>LIMIT.jointStepDeg+1e-8))throw new PlanningFailure('configuration_change','端点衔接关节变化超过15°。');
+      context.certify(previous,to.joints,0,[prior?.pose.orientation??context.tcp(from.joints).orientation,to.pose.orientation]);
+      leg.samples[leg.samples.length-1]={...leg.samples.at(-1)!,joints:to.joints,pose:context.tcp(to.joints)};
+      for(let j=0;j<6;j++)leg.duration=Math.max(leg.duration,Math.abs(to.joints[j]-previous[j])/context.speedLimits[j]*leg.samples.length);
+      certified.set(id,leg);return leg;
+    }catch(error){if(retryable(error)){error.failedTarget=index;failure=error;blocked.add(id);return null;}throw error;}
+  }
+  const stages=[[0],...Array.from({length:11},(_,i)=>[15*(i+1),-15*(i+1)]),[180]];
+  for(const rolls of stages) {
+    addRolls(rolls);
+    for(;;) {
+      context.check();const selected=sequence();if(!selected)break;
+      const legs:Leg[]=[];let valid=true;
+      for(let index=1;index<layers.length;index++) {
+        const leg=edge(index,selected[index-1],selected[index]);
+        if(!leg){valid=false;break;}legs.push(leg);
+      }
+      if(!valid)continue;
+      const first=layers[0][selected[0]],actual=context.tcp(first.joints);
+      const state:SearchState={current:first.joints,path:[{t:0,pose:actual,joints:first.joints},{t:0.001,pose:actual,joints:first.joints}],waypoints:[{pose:first.pose,joints:first.joints,configuration:first.configuration,targetIndex:0,kind:'transfer'}],duration:0.001,length:0,cost:0,usedDetour:false};
+      for(const [i,leg] of legs.entries()) {
+        context.check();
+        if(state.path.length+leg.samples.length>LIMIT.samples)fail('resource_limit','整条路径超过采样上限，未返回部分结果。');
+        const candidate=layers[i+1][selected[i+1]];
+        state.path.push(...leg.samples.map(sample=>({...sample,t:state.duration+sample.t*leg.duration})));
+        state.waypoints.push({pose:candidate.pose,joints:candidate.joints,configuration:candidate.configuration,targetIndex:i+1,kind:'process'});
+        state.current=candidate.joints;state.duration+=leg.duration;state.length+=leg.length;state.cost+=leg.cost;
+        if(![state.duration,state.length,state.cost].every(Number.isFinite))fail('resource_limit','累计路径长度或时间超过数值范围。');
+      }
+      return state;
+    }
+  }
+  throw failure;
 }
 /** Bounded candidate/route beam; every accepted edge retains swept-volume and orientation certification. */
 export function planGrindingReference(input:GrindingRequest,cancel=()=>false):GrindingResult {
@@ -309,7 +358,7 @@ export function planGrindingReference(input:GrindingRequest,cancel=()=>false):Gr
     const path=found.path.map(sample=>({...sample,t:sample.t/found.duration}));
     for(const sample of path){if(!Number.isFinite(sample.t)||sample.t<0||sample.t>1||sample.t<=previousTime)fail('resource_limit','路径采样时间超出数值精度，未返回部分路径。');previousTime=sample.t;}
     const warnings=['输入目标的位置和姿态保持不变；使用有界候选搜索选择连续关节路径，不保证全局最优或穷举全部解。','已验证声明的机器人／工具保守包络与禁入区在关节插值全程分离；姿态跟随目标间的四元数插值；所选模型使用实际三角网格与保守包络检查；未包含自碰撞、工艺接触、控制器或动力学验收。'];
-    if(request.autoAdjust)warnings[0]='自动调整保留目标位置和工具 Z 轴，按 15° 离散滚转搜索并跨整条路径选择连续 cfX；允许 cf1/cf4/cf6 正常象限变化。路径从所选首点开始，不包含当前姿态到首点的接近运动；有界搜索不保证找到所有可行解。';
+    if(request.autoAdjust)warnings[0]='自动调整保留目标位置和工具 Z 轴，先逐点筛选原姿态的无碰撞逆解并搜索整条路径，失败后才按 15° 扩大局部 Z 滚转范围，选择连续 cfX；允许 cf1/cf4/cf6 正常象限变化。路径从所选首点开始，不包含当前姿态到首点的接近运动；有界搜索不保证找到所有可行解。';
     if(found.usedDetour)warnings.push('绕行点为转移运动，须在加工工艺中关闭打磨接触；不得将绕行当作表面加工轨迹。');
     return{status:'success',path,waypoints:found.waypoints,durationSeconds:found.duration,lengthMm:found.length,orientation,checkedIntervals:context.checkedIntervals,warnings};
   }catch(error){

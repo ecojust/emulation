@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { Quaternion, Vector3 } from 'three';
-import { forwardKinematics } from '../../src/robot/kinematics';
+import { forwardKinematics, quaternionDistanceDeg } from '../../src/robot/kinematics';
 import { getRobotModel } from '../../src/robot/model';
 import type { JointAngles, Pose } from '../../src/robot/types';
 import { bodyCanvas, bodyJoints, bodyPose, captureCurrent, observeBrowser, openPathMenu, openWorkspace, pathPoints, runPathFromMenu, selectPath } from './workspace-helpers';
@@ -73,6 +73,7 @@ test('one-click auto adjustment atomically applies targets with continuous robco
   for (const [index, pose] of poses.entries()) {
     expect(new Vector3(...pose.position).distanceTo(new Vector3(...targets[index].position))).toBeLessThan(.001);
     expect(normal(pose).dot(normal(targets[index]))).toBeGreaterThan(1 - 1e-8);
+    expect(quaternionDistanceDeg(pose.orientation, targets[index].orientation)).toBeLessThan(1e-5);
   }
   const configurations: number[][] = [];
   for (const element of await pathPoints(page, point.pathId).all()) {

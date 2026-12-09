@@ -94,7 +94,7 @@ export default function PathPlanningDialog({ pathName, modelName, initialTargets
       if (!Number.isFinite(clearanceMm) || clearanceMm < 0 || clearanceMm > 1000) throw new Error('最小安全间距须在 0 至 1000 mm 内。');
       const input: PathPlanningInput = { targets: poses, speedMmPerSecond, clearanceMm, autoAdjust, collision };
       const controller = new AbortController(), startedContext = context.current;
-      operation = controller; active.current = controller; setBusy(true); setMessage(autoAdjust ? '正在搜索 Z 轴旋转和连续 robconf，并检查整条路径的碰撞…' : '正在检查可达性、关节连续性和整条路径的碰撞…');
+      operation = controller; active.current = controller; setBusy(true); setMessage(autoAdjust ? '正在逐点筛选无碰撞 robconf 并搜索连续组合；原姿态无解时再尝试 RZ 旋转…' : '正在检查可达性、关节连续性和整条路径的碰撞…');
       const planned = await onPlan(input, controller.signal);
       if (!mounted.current || active.current !== controller || controller.signal.aborted || context.current !== startedContext) return;
       active.current = null; operation = null; setBusy(false);
@@ -122,7 +122,7 @@ export default function PathPlanningDialog({ pathName, modelName, initialTargets
         {feedback}
         {!validResult && <p>场景已改变，请返回编辑后重新生成。</p>}
       </> : <>
-      <p>生成路径会保留指定姿态；一键自动规划可绕局部 Z 轴调整姿态，选择整条路径连续的关节解和 robconf。</p>
+      <p>生成路径会保留指定姿态；一键自动规划先逐点筛选原姿态下无碰撞的 robconf，搜索整条路径连续的组合，无解时再尝试局部 RZ 旋转。</p>
       <label className="field-label">目标点列表 <small>世界坐标 mm · 四元数 [w, x, y, z]</small><textarea aria-label="目标点列表" spellCheck={false} readOnly={targetsReadOnly} value={targets} onChange={event => changeTargets(event.target.value)} placeholder={'X Y Z qw qx qy qz\n每行一个目标点，至少两行'}/></label>
       <p className="field-hint">每行：X Y Z qw qx qy qz，支持空格或逗号分隔。每个目标点的位置与姿态都是规划约束；不同目标点可以使用不同姿态。</p>
       <p className="field-hint">规划会结合当前机器人、工具和禁入区，选择衔接连续的逆解；ABB 同时记录对应 robconf。无法找到连续且安全的路径时，保留原路径并报告原因。</p>
@@ -133,7 +133,7 @@ export default function PathPlanningDialog({ pathName, modelName, initialTargets
         {collision.surfaceIds.filter(id => !surfaceOptions.some(surface => surface.id === id)).map(id => <label key={id} style={{ display: 'block' }}><input type="checkbox" checked onChange={() => { invalidate(); setCollision({ ...collision, surfaceIds: collision.surfaceIds.filter(value => value !== id) }); }}/>模型已删除（取消勾选后重新规划）</label>)}
         <p className="field-hint">与 Path 属性共用碰撞对象设置，成功应用后保存。按勾选机器人／工具的保守包络与所选模型三角面检查整段运动；禁入区始终检查完整机器人和工具。不包含机器人自碰撞。默认不检查工具与模型，便于保留加工接触；启用后接触也会判为碰撞。</p>
       </fieldset>
-      <p className="field-hint">ABB 一键自动规划允许绕各点局部 Z 轴旋转，保留位置与 Z 方向，并统一搜索整条 Path 的连续 robconf（允许正常象限变化）。从选定首点开始检查；当前机器人到首点的接近运动在运行时另行验证。失败或取消不修改原路径。</p>
+      <p className="field-hint">ABB 一键自动规划先从首点开始，逐点检查各个逆解的碰撞，再组合并验证点间运动；原姿态无法连成完整路径时，才按 15° 逐步扩大局部 RZ 旋转范围并重新筛选。保留位置与 Z 方向，保持实际关节及 cfX 连续（允许正常象限变化）。从选定首点开始检查；当前机器人到首点的接近运动在运行时另行验证。失败或取消不修改原路径。</p>
       <div className="planning-options"><label>打磨速度 <small>mm/s</small><input type="number" min="1" max="2000" aria-label="打磨速度" value={speed} onChange={event => { invalidate(); setSpeed(event.target.value); }}/></label><label>最小安全间距 <small>mm</small><input type="number" min="0" max="1000" step="any" aria-label="最小安全间距" value={clearance} onChange={event => { invalidate(); setClearance(event.target.value); }}/></label></div>
       <p className="field-hint">按所选机器人／工具与模型检查整段运动，并保留完整禁入区检查；包络重叠而无法证明间距时拒绝生成。路径中的绕行点为转移段。场景几何检查不代表控制器或实机验收。</p>
       {feedback}
