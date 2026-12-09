@@ -10,6 +10,7 @@ use emulation_core::{
     grinding::{GrindingRequest, GrindingResult},
     program::ProgramExportRequest,
     surface::{SurfaceRequest, SurfaceResult},
+    projection::{ProjectionRequest, ProjectionResult},
     types::{IkSolution, PlanRequest, PlanResult},
 };
 use emulation_desktop::{
@@ -265,6 +266,18 @@ async fn generate_surface_path(
 }
 
 #[tauri::command]
+async fn generate_surface_projection(
+    engine: State<'_, Arc<Engine>>,
+    request_id: String,
+    request: ProjectionRequest,
+) -> Result<ProjectionResult, String> {
+    match engine.submit(request_id, Work::Projection(request))?.await.map_err(|_| "平面投影未完成")?? {
+        Reply::Projection(result) => Ok(result),
+        _ => Err("原生平面投影返回类型错误".into()),
+    }
+}
+
+#[tauri::command]
 async fn solve_generic_motion(
     engine: State<'_, Arc<Engine>>,
     request_id: String,
@@ -513,6 +526,7 @@ fn main() {
             check_generic_collisions,
             plan_grinding_path,
             generate_surface_path,
+            generate_surface_projection,
             check_collisions,
             inspect_endpoint,
             cancel_motion,

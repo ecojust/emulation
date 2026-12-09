@@ -1,6 +1,6 @@
 import type { JointAngles, Pose, RobConf } from '../robot/types';
 import { getProgramProfile, PROGRAM_MODEL_IDS } from './program-templates';
-import { SURFACE_PATH_LIMITS, validateSurfacePath, validateSurfacePathSample, validateSurfaceUvSettings, type SurfacePathData, type SurfacePathPoint, type SurfacePathSample, type SurfaceUvSettings } from './surface-path';
+import { SURFACE_PATH_LIMITS, validateSurfacePath, validateSurfacePathSample, validateSurfaceUvSettings, validateSurfaceProjectionPathSettings, type SurfaceProjectionPathSettings, type SurfacePathData, type SurfacePathPoint, type SurfacePathSample, type SurfaceUvSettings } from './surface-path';
 
 export interface ProgramSnapshot {
   pose: Pose;
@@ -154,7 +154,7 @@ export function updateProgramPoint(program: RobotProgram, id: string, snapshot: 
   const previous = program.points.find(point => point.id === id);
   if (!previous) throw new Error('目标点已不存在。');
   const owner = program.paths.find(path => path.id === previous.pathId);
-  if (owner?.surface?.kind === 'uv' && (!samePose(previous.pose, snapshot.pose, 0) || snapshot.motionRole === 'transfer')) throw new Error('表面路径目标的位置和法向姿态必须保留；只能更新同一目标的候选关节配置。');
+  if (owner?.surface && owner.surface.kind !== 'region' && (!samePose(previous.pose, snapshot.pose, 0) || snapshot.motionRole === 'transfer')) throw new Error('表面路径目标的位置和法向姿态必须保留；只能更新同一目标的候选关节配置。');
   const point: ProgramPoint = Object.freeze({ ...previous, ...cloneSnapshot(program.modelId, snapshot), revision: previous.revision + 1 });
   return { program: update(program, { points: Object.freeze(program.points.map(current => current.id === id ? point : current)) }), value: point };
 }
@@ -162,7 +162,7 @@ export function updateProgramPoint(program: RobotProgram, id: string, snapshot: 
 export function removeProgramPoint(program: RobotProgram, id: string): RobotProgram {
   if (!program.points.some(point => point.id === id)) return program;
   const owner = program.paths.find(path => path.pointIds.includes(id));
-  if (owner?.surface?.kind === 'uv') {
+  if (owner?.surface && owner.surface.kind !== 'region') {
     const sample = owner.surface.points[owner.pointIds.indexOf(id)];
     if (sample) return removeSurfacePathPoint(program, owner.id, sample.id);
   }
@@ -212,12 +212,12 @@ export function surfacePathDisabledReason(path: ProgramPath, context: SurfacePat
   if (!surface) return null;
   if (surface.invalidated || context.surfaceRevision === null || context.surfaceRevision !== undefined && context.surfaceRevision !== surface.surfaceRevision) return '表面模型或区域已改变，请重新点选或生成路径。';
   if (surface.kind === 'region') return '这是点选区域，请先生成UV加工路径并求解后再运行或转换程序。';
-  if (context.paths) {
+  if (context.paths && surface.kind === 'uv') {
     const source = context.paths.find(item => item.id === surface.source?.pathId)?.surface;
     if (!source || source.kind !== 'region' || source.invalidated || source.controlPointIds.length !== 4 || source.revision !== surface.source?.revision
       || source.surfaceId !== surface.surfaceId || source.surfaceRevision !== surface.surfaceRevision) return '源区域已改变或删除，请重新生成UV加工路径。';
   }
-  if (surface.resolvedRevision !== surface.revision || path.pointIds.length !== surface.points.length) return 'UV路径尚未完成连续逆解，请先求解整条路径。';
+  if (surface.resolvedRevision !== surface.revision || path.pointIds.length !== surface.points.length) return '表面路径尚未完成连续逆解，请先求解整条路径。';
   return null;
 }
 export function assertProgramPathReady(path: ProgramPath, context?: SurfacePathContext): void {
@@ -232,11 +232,11 @@ export function assertSurfacePathProgram(path: ProgramPath, points: readonly Pro
   for (const other of allPaths) for (const point of other.surface?.points ?? []) {
     if (ids.has(point.id)) throw new Error('表面点与场景路径或程序点标识重复。'); ids.add(point.id);
   }
-  if (surface.kind === 'uv') {
-    if (surface.resolvedRevision === undefined && path.pointIds.length) throw new Error('未求解或过期的UV路径不能保留可执行程序点。');
+  if (surface.kind !== 'region') {
+    if (surface.resolvedRevision === undefined && path.pointIds.length) throw new Error('未求解或过期的表面路径不能保留可执行程序点。');
     if (surface.resolvedRevision !== undefined) {
       const resolved = resolveProgramPathPoints(path, points);
-      if (resolved.length !== surface.points.length || resolved.some((point, index) => !samePose(point.pose, surface.points[index].pose, 0) || point.motionRole === 'transfer')) throw new Error('UV程序点必须完整对应原始表面目标。');
+      if (resolved.length !== surface.points.length || resolved.some((point, index) => !samePose(point.pose, surface.points[index].pose, 0) || point.motionRole === 'transfer')) throw new Error('表面程序点必须完整对应原始表面目标。');
     }
   }
 }
@@ -250,7 +250,7 @@ function clearSurfaceSolution(path: ProgramPath, invalidated: boolean): ProgramP
   const surface = path.surface!;
   const { resolvedRevision: _resolved, ...geometry } = surface;
   const next = validateSurfacePath({ ...geometry, ...(invalidated ? { invalidated: true } : {}) });
-  return pathObject(path.id, path.name, surface.kind === 'uv' ? [] : path.pointIds, path.planning, next);
+  return pathObject(path.id, path.name, surface.kind !== 'region' ? [] : path.pointIds, path.planning, next);
 }
 function invalidateSurfaceDependants(program: RobotProgram, sourcePathId: string): RobotProgram {
   const changed = new Set(program.paths.filter(path => path.surface?.source?.pathId === sourcePathId && (!path.surface.invalidated || path.pointIds.length)).map(path => path.id));
@@ -265,7 +265,7 @@ function checkTotalPoints(program: RobotProgram): void {
 function withSurface(program: RobotProgram, pathId: string, surface: SurfacePathData | undefined): RobotProgram {
   const previous = program.paths.find(path => path.id === pathId);
   if (!previous) throw new Error('Path已不存在。');
-  const clearPoints = previous.surface?.kind === 'uv';
+  const clearPoints = previous.surface !== undefined && previous.surface.kind !== 'region';
   const updated = update(program, { paths: Object.freeze(program.paths.map(path => path.id === pathId
     ? pathObject(path.id, path.name, clearPoints ? [] : path.pointIds, path.planning, surface) : path)),
     ...(clearPoints ? { points: Object.freeze(program.points.filter(point => point.pathId !== pathId)) } : {}) });
@@ -287,7 +287,7 @@ export function appendSurfacePathPoints(program: RobotProgram, pathId: string, s
   if (!path) throw new Error('Path已不存在。');
   if (!samples.length || samples.length > SURFACE_PATH_LIMITS.regionPoints) throw new Error('点选区域需要1至4096个表面点。');
   const existing = path.surface;
-  if (existing?.kind === 'uv') throw new Error('生成的UV路径不能作为点选区域，请新建Path。');
+  if (existing && existing.kind !== 'region') throw new Error('生成的表面路径不能作为点选区域，请新建Path。');
   if (existing?.invalidated) throw new Error('原点选区域已过期，请先清空区域或新建Path。');
   const nextNumber = Math.max(0, ...(existing?.points ?? []).map(point => Number(/^S(\d+)$/.exec(point.name)?.[1] ?? 0))) + 1;
   const points = sampledPoints(program, samples, ids, nextNumber), first = points[0].pick;
@@ -314,7 +314,7 @@ export function removeSurfacePathPoint(program: RobotProgram, pathId: string, po
   const points = surface.points.filter(point => point.id !== pointId);
   const { resolvedRevision: _resolved, ...geometry } = surface;
   return withSurface(program, pathId, points.length ? validateSurfacePath({ ...geometry, revision: surface.revision + 1, points,
-    controlPointIds: surface.controlPointIds.filter(id => id !== pointId), ...(surface.kind === 'uv' ? { invalidated: true } : {}) }) : undefined);
+    controlPointIds: surface.controlPointIds.filter(id => id !== pointId), ...(surface.kind !== 'region' ? { invalidated: true } : {}) }) : undefined);
 }
 export function clearSurfacePath(program: RobotProgram, pathId: string): RobotProgram {
   const path = program.paths.find(item => item.id === pathId);
@@ -341,12 +341,27 @@ export function createSurfaceUvPath(program: RobotProgram, sourcePathId: string,
   checkTotalPoints(changed);
   return { program: changed, value: changed.paths.find(path => path.id === added.value.id)! };
 }
+/** A projection is committed as one standalone Path only after every target has a matching robot solve. */
+export function createSurfaceProjectionPath(program: RobotProgram, samples: readonly SurfacePathSample[], settings: SurfaceProjectionPathSettings,
+  snapshots: readonly ProgramSnapshot[], name?: string): ProgramChange<ProgramPath> {
+  if (!samples.length || samples.length > SURFACE_PATH_LIMITS.uvPoints) throw new Error('一次矩形投影路径需包含1至256个表面目标，请调整间距。');
+  if (program.paths.length >= 256) throw new Error('项目中的Path数量不能超过256个。');
+  const checkedSettings = validateSurfaceProjectionPathSettings(settings);
+  const added = createProgramPath(program, name ?? `投影 Path ${program.nextPathNumber}`);
+  const points = sampledPoints(added.program, samples), first = points[0].pick;
+  const surface = validateSurfacePath({ kind: 'projection', revision: 0, surfaceId: first.surfaceId, surfaceRevision: first.surfaceRevision,
+    points, controlPointIds: [], settings: checkedSettings });
+  const geometry = withSurface(added.program, added.value.id, surface);
+  const changed = resolveSurfacePath(geometry, added.value.id, 0, snapshots).program;
+  checkTotalPoints(changed);
+  return { program: changed, value: changed.paths.find(path => path.id === added.value.id)! };
+}
 /** A successful solve commits every point, preserving the exact requested surface poses. */
 export function resolveSurfacePath(program: RobotProgram, pathId: string, expectedRevision: number, snapshots: readonly ProgramSnapshot[]): ProgramChange<readonly ProgramPoint[]> {
   const path = requireSurfacePath(program, pathId), surface = path.surface;
   const source = program.paths.find(item => item.id === surface.source?.pathId)?.surface;
-  if (surface.kind !== 'uv' || surface.invalidated || surface.revision !== expectedRevision || !source || source.kind !== 'region' || source.invalidated || source.controlPointIds.length !== 4
-    || source.revision !== surface.source?.revision || source.surfaceId !== surface.surfaceId || source.surfaceRevision !== surface.surfaceRevision) throw new Error('表面路径或源区域已改变，不能保存过期求解。');
+  if (surface.kind === 'region' || surface.invalidated || surface.revision !== expectedRevision || surface.kind === 'uv' && (!source || source.kind !== 'region' || source.invalidated || source.controlPointIds.length !== 4
+    || source.revision !== surface.source?.revision || source.surfaceId !== surface.surfaceId || source.surfaceRevision !== surface.surfaceRevision)) throw new Error('表面路径或源区域已改变，不能保存过期求解。');
   if (snapshots.length !== surface.points.length || snapshots.length > SURFACE_PATH_LIMITS.uvPoints) throw new Error('必须完整求解全部表面目标。');
   const cloned = snapshots.map((snapshot, index) => {
     const valid = cloneSnapshot(program.modelId, snapshot);
@@ -367,17 +382,17 @@ export function resolveSurfacePath(program: RobotProgram, pathId: string, expect
 }
 /** Robot base/tool edits invalidate solved joints without discarding usable surface geometry. */
 export function invalidateSurfaceSolutions(program: RobotProgram): RobotProgram {
-  const changed = new Set(program.paths.filter(path => path.surface?.kind === 'uv' && (path.surface.resolvedRevision !== undefined || path.pointIds.length)).map(path => path.id));
+  const changed = new Set(program.paths.filter(path => path.surface && path.surface.kind !== 'region' && (path.surface.resolvedRevision !== undefined || path.pointIds.length)).map(path => path.id));
   if (!changed.size) return program;
   return update(program, { paths: Object.freeze(program.paths.map(path => changed.has(path.id) ? clearSurfaceSolution(path, false) : path)),
     points: Object.freeze(program.points.filter(point => !changed.has(point.pathId))) });
 }
 /** Mesh replacement, deletion or movement preserves visible stale geometry, never executable poses. */
 export function invalidateSurfacePaths(program: RobotProgram, surfaceId: string): RobotProgram {
-  const changed = new Set(program.paths.filter(path => path.surface?.surfaceId === surfaceId && (!path.surface.invalidated || path.surface.resolvedRevision !== undefined || path.surface.kind === 'uv' && path.pointIds.length)).map(path => path.id));
+  const changed = new Set(program.paths.filter(path => path.surface?.surfaceId === surfaceId && (!path.surface.invalidated || path.surface.resolvedRevision !== undefined || path.surface.kind !== 'region' && path.pointIds.length)).map(path => path.id));
   if (!changed.size) return program;
   return update(program, { paths: Object.freeze(program.paths.map(path => changed.has(path.id) ? clearSurfaceSolution(path, true) : path)),
-    points: Object.freeze(program.points.filter(point => !changed.has(point.pathId) || program.paths.find(path => path.id === point.pathId)?.surface?.kind !== 'uv')) });
+    points: Object.freeze(program.points.filter(point => !changed.has(point.pathId) || program.paths.find(path => path.id === point.pathId)?.surface?.kind === 'region')) });
 }
 /** Loading a project retains expired geometry and source text, clearing only unusable robot solutions. */
 export function normalizeSurfacePathReferences(program: RobotProgram, surfaces: readonly { id: string; revision: number }[]): RobotProgram {
