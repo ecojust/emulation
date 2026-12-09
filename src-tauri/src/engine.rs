@@ -20,7 +20,7 @@ use emulation_core::{
     generic_pose_planner::{
         plan_generic_pose_move_l, GenericPosePlanRequest, GenericPosePlanResult,
     },
-    grinding::{plan_grinding, GrindingRequest, GrindingResult},
+    grinding::{plan_grinding, plan_grinding_cancellable_with_progress, GrindingProgress, GrindingRequest, GrindingResult},
     pendant_jog::{jog_step, JogRequest, JogResult},
     surface::{plan_surface, SurfaceRequest, SurfaceResult},
     planner::plan_move_l_with_cancel,
@@ -56,6 +56,10 @@ pub enum Work {
         source: CollisionMeshSource,
     },
     Grinding(GrindingRequest),
+    GrindingWithProgress {
+        request: GrindingRequest,
+        on_progress: Box<dyn FnMut(GrindingProgress) + Send>,
+    },
     Surface(SurfaceRequest),
     Jog(JogRequest),
     Export(ProgramExportRequest),
@@ -239,6 +243,11 @@ impl Engine {
                         ).map(Reply::PathCollision),
                         Work::Grinding(request) => {
                             Ok(Reply::Grinding(plan_grinding(&request, &job.cancelled)))
+                        }
+                        Work::GrindingWithProgress { request, mut on_progress } => {
+                            Ok(Reply::Grinding(plan_grinding_cancellable_with_progress(
+                                &request, || job.cancelled.load(Ordering::Acquire), &mut on_progress,
+                            )))
                         }
                         Work::Surface(request) => {
                             Ok(Reply::Surface(plan_surface(&request, &job.cancelled)))
@@ -496,7 +505,7 @@ mod tests {
             clearance_mm: 1.,
             speed_mm_per_second: 100.,
             allow_detours: false,
-            auto_adjust: false, check_robot: true, check_tool: false, collision_meshes: vec![],
+            auto_adjust: false, auto_strategy: None, check_robot: true, check_tool: false, collision_meshes: vec![],
         }
     }
 
@@ -633,6 +642,49 @@ mod tests {
         assert!(plan.checked_intervals > 0);
         assert_eq!(plan.waypoints[0].kind, "transfer");
         assert_eq!(plan.waypoints[1].kind, "process");
+    }
+
+    #[test]
+    fn grinding_progress_runs_on_the_bounded_worker_with_ordered_deltas() {
+        let engine = Engine::new();
+        let progress = Arc::new(Mutex::new(Vec::<GrindingProgress>::new()));
+        let captured = progress.clone();
+        let request = grinding_request();
+        let result = engine.submit("grinding-progress".into(), Work::GrindingWithProgress {
+            request: request.clone(),
+            on_progress: Box::new(move |update| captured.lock().unwrap().push(update)),
+        }).unwrap().blocking_recv().unwrap().unwrap();
+        let Reply::Grinding(GrindingResult::Success(plan)) = result else { panic!("expected complete plan"); };
+        let updates = progress.lock().unwrap();
+        assert!(!updates.is_empty(), "solver must emit progress before its reply");
+        let mut events = Vec::new();
+        for update in updates.iter() {
+            assert_eq!(update.event_offset, events.len());
+            assert_eq!(update.diagnostics.targets.len(), request.targets.len());
+            events.extend(update.diagnostics.events.clone());
+        }
+        assert_eq!(events, plan.diagnostics.as_ref().unwrap().events);
+        assert_eq!(updates.last().unwrap().diagnostics.checked_intervals, plan.checked_intervals);
+    }
+
+    #[test]
+    fn grinding_progress_can_cancel_its_active_job_and_worker_accepts_the_next_job() {
+        let engine = Arc::new(Engine::new());
+        let active = engine.clone();
+        let seen = Arc::new(AtomicBool::new(false));
+        let callback_seen = seen.clone();
+        let result = engine.submit("cancel-progress".into(), Work::GrindingWithProgress {
+            request: grinding_request(),
+            on_progress: Box::new(move |_| {
+                callback_seen.store(true, Ordering::Release);
+                active.cancel("cancel-progress");
+            }),
+        }).unwrap().blocking_recv().unwrap();
+        assert!(seen.load(Ordering::Acquire));
+        assert!(result.is_err());
+        let recovered = engine.submit("after-progress-cancel".into(), Work::Grinding(grinding_request()))
+            .unwrap().blocking_recv().unwrap().unwrap();
+        assert!(matches!(recovered, Reply::Grinding(GrindingResult::Success(_))));
     }
 
     #[test]

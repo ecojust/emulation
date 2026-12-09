@@ -52,7 +52,7 @@ fn request() -> GrindingRequest {
         clearance_mm: 1.,
         speed_mm_per_second: 100.,
         allow_detours: true,
-        auto_adjust: false, check_robot: true, check_tool: false, collision_meshes: vec![],
+        auto_adjust: false, auto_strategy: None, check_robot: true, check_tool: false, collision_meshes: vec![],
     }
 }
 fn success(request: &GrindingRequest) -> GrindingSuccess {
@@ -596,7 +596,19 @@ fn auto_adjust_roll_rescues_fifteen_colliding_offset_tool_targets() {
 fn disabling_imported_robot_collision_keeps_robot_exclusion_zone_checks() {
     let mut r=request();r.check_robot=false;
     r.zones=vec![CollisionZone {id:"base-zone".into(),enabled:true,center_mm:[0.;3],size_mm:[100.;3]}];
-    assert_eq!(failure(&r).code,"collision");
+    let result = failure(&r);
+    assert_eq!(result.code,"collision");
+    let trace = result.diagnostics.unwrap();
+    assert_eq!(trace.mode, "fixed");
+    assert!(trace.targets.iter().all(|point| point.attempts == 0 && point.selected.is_none()));
+    let event = trace.events.iter().find(|event| event.stage == "start" && event.outcome == "rejected").unwrap();
+    let collision = event.collision.as_ref().unwrap();
+    assert_eq!(collision.kind, "zone");
+    assert_eq!(collision.object_id, "base-zone");
+    assert_eq!(collision.body_kind, "robot");
+    assert_eq!(collision.body_index, 0);
+    assert_eq!(collision.reason, "hit");
+    assert_eq!(collision.padding_mm, r.clearance_mm);
 }
 
 #[test]
@@ -643,4 +655,71 @@ fn auto_adjust_reports_a_blocked_later_endpoint_without_a_partial_path() {
     let result=failure(&r);
     assert_eq!(result.code,"collision");
     assert_eq!(result.failed_target,Some(1));
+    let trace = result.diagnostics.unwrap();
+    assert_eq!(trace.targets.len(), 2);
+    assert!(trace.targets.iter().all(|point| point.attempts == 24 && point.selected.is_none()));
+    assert_eq!(trace.targets[1].accepted, 0);
+    assert_eq!(trace.targets[1].rejected, trace.targets[1].ik_solutions);
+    let blocked = trace.events.iter().find(|event| event.stage == "candidate" && event.target_index == Some(1)
+        && event.collision.as_ref().is_some_and(|hit| hit.object_id == "endpoint-blocker")).unwrap();
+    assert_eq!(blocked.collision.as_ref().unwrap().body_kind, "tool");
+    assert_eq!(blocked.collision.as_ref().unwrap().body_index, 7);
+    assert!(blocked.joints.is_some() && blocked.configuration.is_some() && blocked.roll_deg.is_some());
+    assert_eq!(trace.dropped_events, 0);
+}
+
+#[test]
+fn diagnostics_record_original_roll_candidates_and_selected_full_path() {
+    let mut r = request(); r.auto_adjust = true; r.orientation = None;
+    let result = success(&r);
+    let trace = result.diagnostics.as_ref().unwrap();
+    assert_eq!(trace.version, 1);
+    assert_eq!(trace.mode, "auto");
+    assert_eq!(trace.checked_intervals, result.checked_intervals);
+    assert_eq!(trace.targets.len(), r.targets.len());
+    for (index, point) in trace.targets.iter().enumerate() {
+        assert_eq!(point.target_index, index);
+        assert_eq!(point.position, r.targets[index].position);
+        assert_eq!(point.attempts, 1);
+        assert!(point.ik_solutions > 0 && point.accepted > 0);
+        assert_eq!(point.ik_solutions, point.accepted + point.rejected);
+        assert_eq!(point.selected.as_ref().unwrap().roll_deg, 0.);
+        assert_eq!(point.selected.as_ref().unwrap().joints, result.waypoints[index].joints);
+        assert_eq!(trace.events.iter().filter(|event| event.stage == "candidate" && event.target_index == Some(index)).count(), point.ik_solutions);
+    }
+    assert!(trace.events.iter().any(|event| event.code == "combination_filter"));
+    assert!(trace.events.iter().any(|event| event.stage == "connection" && event.outcome == "passed"));
+    let wire = serde_json::to_value(&result).unwrap();
+    assert!(wire["diagnostics"]["targets"][0]["selected"]["joints"].is_array());
+}
+
+#[test]
+fn uncertain_model_interior_is_distinguished_from_confirmed_collision() {
+    let mut r = request();
+    let corners = [[-1.,-1.,-1.],[1.,-1.,-1.],[1.,1.,-1.],[-1.,1.,-1.],[-1.,-1.,1.],[1.,-1.,1.],[1.,1.,1.],[-1.,1.,1.]];
+    let faces = [[0,2,1],[0,3,2],[4,5,6],[4,6,7],[0,1,5],[0,5,4],[1,2,6],[1,6,5],[2,3,7],[2,7,6]];
+    r.collision_meshes = vec![emulation_core::grinding_collision::GrindingCollisionMesh {
+        id: "open-shell".into(), positions: faces.iter().flat_map(|face|face.iter().flat_map(|&i| corners[i].map(|v| v * 1000.))).collect()
+    }];
+    let result = failure(&r);
+    assert_eq!(result.code, "uncertain");
+    assert!(result.message.contains("内外关系无法确定"));
+    let trace = result.diagnostics.unwrap();
+    let event = trace.events.iter().find(|event|event.stage == "start" && event.outcome == "rejected").unwrap();
+    let hit = event.collision.as_ref().unwrap();
+    assert_eq!(hit.object_id, "open-shell"); assert_eq!(hit.reason, "uncertain");
+    assert_eq!(hit.kind, "model"); assert_eq!(hit.body_index, 0);
+    assert!(trace.targets.iter().all(|point|point.attempts == 0));
+}
+
+#[test]
+fn unreachable_targets_report_each_roll_without_inventing_candidates() {
+    let mut r = request(); r.auto_adjust = true; r.orientation = None;
+    r.targets = vec![Pose { position: [99999., 0., 0.], ..ID }, Pose { position: [99998., 0., 0.], ..ID }];
+    let result = failure(&r);
+    assert_eq!(result.code, "unreachable");
+    let trace = result.diagnostics.unwrap();
+    assert!(trace.targets.iter().all(|point| point.attempts == 24 && point.ik_solutions == 0 && point.accepted == 0 && point.rejected == 0));
+    assert_eq!(trace.events.iter().filter(|event|event.code == "no_ik").count(), 48);
+    assert_eq!(trace.events.iter().filter(|event|event.code == "roll_stage").count(), 13);
 }

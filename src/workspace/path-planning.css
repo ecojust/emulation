@@ -28,3 +28,23 @@
 .path-planning-dialog fieldset { margin:14px 0; padding:10px; border:1px solid var(--border-subtle); border-radius:5px; font-size:12px }
 .path-planning-dialog fieldset input { accent-color:var(--text-secondary); margin-right:7px }
 .path-planning-dialog>footer { flex-wrap:wrap }
+.planning-diagnostics { margin-top:14px; padding:12px; border:1px solid var(--border-subtle); border-radius:5px; color:var(--text-secondary); font-size:11px }
+.planning-diagnostics-heading { display:flex; justify-content:space-between; align-items:center; gap:8px }
+.planning-diagnostics h3 { margin:15px 0 8px; font-size:13px }
+.planning-diagnostics summary { cursor:pointer; padding:8px 0 }
+.planning-table-scroll { overflow:auto; max-height:260px; margin:10px 0 }
+.planning-diagnostics table { border-collapse:collapse; width:100%; text-align:left; white-space:nowrap }
+.planning-diagnostics th,.planning-diagnostics td { padding:7px; border-bottom:1px solid var(--border-subtle) }
+.planning-diagnostics th { position:sticky; top:0; background:var(--surface) }
+.planning-diagnostics tr[aria-selected=true] { background:var(--surface-subtle) }
+.planning-diagnostics ol { padding-left:25px }
+.planning-diagnostics li { padding:8px 5px; border-bottom:1px solid var(--border-subtle); overflow-wrap:anywhere; line-height:1.7 }
+.planning-diagnostics li[data-diagnostic-outcome=rejected]>b { color:var(--danger) }
+.planning-pair { margin:5px 0; background:var(--surface-subtle); padding:6px }
+.planning-diagnostics nav { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:10px }
+.planning-phases ol { max-height:240px; overflow:auto }
+.planning-robtarget { margin:6px 0; padding:6px; background:var(--surface-subtle) }
+.planning-robtarget pre { margin:4px 0; white-space:pre-wrap; overflow-wrap:anywhere; font:11px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace }
+.planning-log-switch { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px }
+.planning-log-switch button[aria-pressed=true] { border-color:var(--text-secondary); background:var(--surface-subtle) }
+.planning-follow { margin-left:12px }

@@ -3,7 +3,7 @@ import { forwardKinematics, multiplyMatrices, normalizeQuaternion, quaternionDis
 import { getRobotModel } from './model';
 import { getConfiguration } from './configuration';
 import { forwardGenericUnchecked, validateGenericChain } from './generic-kinematics';
-import type { GrindingRequest, GrindingResult, GrindingSuccess } from './grinding-types';
+import type { GrindingDiagnostics, GrindingRequest, GrindingResult, GrindingSuccess } from './grinding-types';
 import type { Pose, Vec3 } from './types';
 
 export const GRINDING_LIMITS = { targets: 256, samples: 8192, ikCalls: 32768, intervalChecks: 100000, certDepth: 12, translationStepMm: 2, orientationStepDeg: 1, jointStepDeg: 15, beamWidth: 4, legRefinements: 3 } as const;
@@ -31,6 +31,7 @@ export function validateGrindingRequest(value: GrindingRequest): GrindingRequest
     || !Number.isFinite(value.clearanceMm) || value.clearanceMm < 0 || value.clearanceMm > 1000
     || !Number.isFinite(value.toolRadiusMm) || value.toolRadiusMm < 0 || value.toolRadiusMm > 1000) throw new Error('速度、安全间距或工具半径超出范围。');
   if (value.autoAdjust !== undefined && typeof value.autoAdjust !== 'boolean') throw new Error('自动调整选项无效。');
+  if (value.autoStrategy !== undefined && (!value.autoAdjust || !['global', 'backtracking'].includes(value.autoStrategy))) throw new Error('自动规划方案无效，方案选择仅用于自动调整。');
   if (value.checkTool !== undefined && typeof value.checkTool !== 'boolean') throw new Error('工具碰撞选项无效。');
   if (value.checkRobot !== undefined && typeof value.checkRobot !== 'boolean') throw new Error('机器人碰撞选项无效。');
   if (value.autoAdjust && value.robot.kind !== 'abb') throw new Error('自动调整 robconf 目前仅支持 ABB。');
@@ -55,8 +56,11 @@ export function validateGrindingRequest(value: GrindingRequest): GrindingRequest
 export function validateGrindingResult(value: unknown, request?: GrindingRequest): GrindingResult {
   if (!value || typeof value !== 'object') throw new Error('未取得有效的路径规划结果。');
   const result = value as GrindingResult;
+  if (result.status === 'success' && request?.autoStrategy !== undefined && result.diagnostics?.autoStrategy !== request.autoStrategy) throw new Error('规划结果未确认所请求的自动规划方案。');
+  if (result.diagnostics !== undefined) validateGrindingDiagnostics(result.diagnostics, request);
   if (result.status === 'failure') {
     if (typeof result.code !== 'string' || typeof result.message !== 'string' || Object.hasOwn(result, 'path') || Object.hasOwn(result, 'waypoints')) throw new Error('路径规划失败信息无效。');
+    if (result.failedTarget !== undefined && (!Number.isInteger(result.failedTarget) || result.failedTarget < 0 || result.failedTarget >= (request?.targets.length ?? GRINDING_LIMITS.targets))) throw new Error('路径规划失败点编号无效。');
     return result;
   }
   if (result.status !== 'success') throw new Error('路径规划状态无效。');
@@ -138,4 +142,61 @@ export function validateGrindingResult(value: unknown, request?: GrindingRequest
     if (request.orientation ? !plan.orientation || quaternionDistanceDeg(request.orientation, plan.orientation) > 0.002 : plan.orientation !== null) throw new Error('规划结果的兼容方向约束不匹配。');
   }
   return plan;
+}
+
+/** Validate diagnostic payloads independently of trajectory certification. */
+export function validateGrindingDiagnostics(value: GrindingDiagnostics, request?: GrindingRequest): void {
+  const invalid = () => { throw new Error('路径规划过程记录无效。'); };
+  const count = (n: number) => Number.isSafeInteger(n) && n >= 0;
+  const config = (q: unknown) => q === null || finiteTuple(q, 4) && q.every(Number.isInteger);
+  if (!value || value.version !== 1 || !['auto', 'fixed'].includes(value.mode)
+    || !Number.isFinite(value.clearanceMm) || value.clearanceMm < 0 || value.clearanceMm > 1000
+    || ![value.checkedIntervals, value.ikCalls, value.droppedEvents].every(count)
+    || !Array.isArray(value.targets) || value.targets.length > GRINDING_LIMITS.targets
+    || !Array.isArray(value.events) || value.events.length > 20000) invalid();
+  if (request && (value.targets.length !== request.targets.length || value.mode !== (request.autoAdjust ? 'auto' : 'fixed') || value.clearanceMm !== request.clearanceMm)) invalid();
+  if (request?.autoStrategy !== undefined && value.autoStrategy !== request.autoStrategy) invalid();
+  if (value.autoStrategy !== undefined && (value.mode !== 'auto' || !['global', 'backtracking'].includes(value.autoStrategy)
+    || request && value.autoStrategy !== (request.autoStrategy ?? 'global'))) invalid();
+  if (value.basePose !== undefined) {
+    validateGrindingPose(value.basePose);
+    if (request && (value.basePose.position.some((v, axis) => v !== request.basePose.position[axis])
+      || Math.min(...[1, -1].map(sign => Math.hypot(...value.basePose!.orientation.map((v, axis) => v - sign * request.basePose.orientation[axis])))) > 1e-8)) invalid();
+  }
+  for (const [index, point] of value.targets.entries()) {
+    if (!point || point.targetIndex !== index || !finiteTuple(point.position, 3)
+      || ![point.attempts, point.ikSolutions, point.accepted, point.rejected].every(count)
+      || request && point.position.some((v, axis) => v !== request.targets[index].position[axis])) invalid();
+    if (point.selected && (!finiteTuple(point.selected.joints, 6) || !config(point.selected.configuration) || !Number.isFinite(point.selected.rollDeg))) invalid();
+  }
+  for (const event of value.events) {
+    if (!event || !['start', 'ik', 'candidate', 'connection', 'search', 'result'].includes(event.stage)
+      || !['passed', 'rejected', 'info'].includes(event.outcome) || typeof event.code !== 'string' || typeof event.message !== 'string') invalid();
+    for (const index of [event.targetIndex, event.fromTargetIndex]) if (index !== undefined && (!count(index) || index >= value.targets.length)) invalid();
+    if (event.candidateIndex !== undefined && !count(event.candidateIndex)
+      || event.rollDeg !== undefined && !Number.isFinite(event.rollDeg)
+      || event.sampleT !== undefined && (!Number.isFinite(event.sampleT) || event.sampleT < 0 || event.sampleT > 1)
+      || event.joints !== undefined && !finiteTuple(event.joints, 6)
+      || event.configuration !== undefined && !config(event.configuration)) invalid();
+    const pair = event.collision;
+    if (pair && (!['zone', 'model'].includes(pair.kind) || typeof pair.objectId !== 'string' || !pair.objectId.trim()
+      || !count(pair.bodyIndex) || !['robot', 'tool'].includes(pair.bodyKind) || !['hit', 'uncertain'].includes(pair.reason)
+      || !Number.isFinite(pair.paddingMm) || pair.paddingMm < 0)) invalid();
+    if (pair && request) {
+      if (pair.kind === 'zone' ? !request.zones.some(z => z.id === pair.objectId && z.enabled)
+        : !(request.collisionMeshes ?? []).some(mesh => mesh.id === pair.objectId) || (pair.bodyKind === 'tool' ? request.checkTool !== true : request.checkRobot === false)) invalid();
+    }
+    for (const [candidate, index] of [[event.fromCandidate, event.fromTargetIndex], [event.toCandidate, event.targetIndex]] as const) {
+      if (candidate === undefined) continue;
+      if (!candidate) invalid();
+      if (!value.basePose) invalid();
+      if (!count(candidate.targetIndex) || candidate.targetIndex >= value.targets.length || !count(candidate.candidateIndex)
+        || !Number.isFinite(candidate.rollDeg) || Math.abs(candidate.rollDeg) > 180
+        || !finiteTuple(candidate.joints, 6) || candidate.configuration === null || !config(candidate.configuration)
+        || index !== undefined && candidate.targetIndex !== index) invalid();
+      validateGrindingPose(candidate.pose);
+      if (Math.abs(Math.hypot(...candidate.pose.orientation) - 1) > 1e-6
+        || candidate.pose.position.some((v, axis) => Math.abs(v - value.targets[candidate.targetIndex].position[axis]) > 1e-8)) invalid();
+    }
+  }
 }

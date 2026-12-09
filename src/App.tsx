@@ -19,7 +19,7 @@ import ProjectModelLoader from './projects/ProjectModelLoader';
 import { validateProjectModelWorld, type ProjectScene, type ProjectModelScene } from './projects/schema';
 import SceneFrameInspector, { AttachmentSelector, PoseEditor, PoseReadout } from './workspace/SceneFrameInspector';
 import ToolInspector from './workspace/ToolInspector';
-import PathPlanningDialog, { type PathPlanningInput } from './workspace/PathPlanningDialog';
+import PathPlanningDialog, { type PathPlanningInput, type PlanningReport } from './workspace/PathPlanningDialog';
 import { pathCollisionMeshes } from './workspace/path-collision';
 import PathCollisionInspector from './workspace/PathCollisionInspector';
 import { getPathCollisionSettings, type PathCollisionSettings } from './workspace/path-collision-settings';
@@ -176,6 +176,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
   const selectedFrame = selection.kind === 'frame' ? graph.frames.find(frame => frame.id === selection.id) ?? null : null;
   const selectedTool = selection.kind === 'tool' ? graph.tools.find(tool => tool.id === selection.id) ?? null : null;
   const [planningPathId, setPlanningPathId] = useState<string | null>(null);
+  const [planningReports, setPlanningReports] = useState<Record<string, PlanningReport>>({});
   const [planningPreview, setPlanningPreview] = useState<GrindingSuccess | null>(null);
   const [message, setMessage] = useState('');
   const [view, setView] = useState<View>(initialScene?.view ?? 'iso');
@@ -1224,7 +1225,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
       <a className="brand" href="./" aria-label="Emulation 首页" onClick={event => { if (onReturnHome) { event.preventDefault(); void returnHome(); } }}><span className="brand-symbol"><Icon name="cube" size={25}/></span><span>emulation<span className="brand-caption">机器人运动仿真</span></span></a>
       <div className="header-divider"/><nav className="project-label project-breadcrumbs" aria-label="项目导航">{onReturnHome && <><button type="button" className="breadcrumb-home return-home-button" aria-label="返回主页" title="返回项目主页" disabled={homeBusy || sourceBusy || closeState !== null} onClick={() => void returnHome()}><Icon name="home" size={14}/><span>主页</span></button><Icon name="chevron-right" size={13} className="breadcrumb-separator"/></>}<span className="project-context" title={project?.name} aria-current="page">{project?.name ?? '运动工作台'}</span></nav>
       <div className="workspace-view-switch" aria-label="工作区视图">{(['scene', 'program'] as const).map(item => <button key={item} type="button" aria-pressed={activeView === item} disabled={executing && item === 'program'} className={activeView === item ? 'selected' : ''} onClick={() => changeWorkspaceView(item)}>{item === 'scene' ? '场景' : '程序'}</button>)}</div>
-      <div className="header-right"><button type="button" className="pendant-launch" data-connected={pendant.connected} onClick={pendant.open} aria-label="示教器"><PendantIcon/><span>示教器</span></button><ThemeToggle/><span className="project-robot-model" aria-label="项目机器人型号" data-model-id={activeModelId} title={activeName}><Icon name="robot" size={15}/><span>{activeName}</span></span><span className="version">v0.8.0</span></div>
+      <div className="header-right"><button type="button" className="pendant-launch" data-connected={pendant.connected} onClick={pendant.open} aria-label="示教器"><PendantIcon/><span>示教器</span></button><ThemeToggle/><span className="project-robot-model" aria-label="项目机器人型号" data-model-id={activeModelId} title={activeName}><Icon name="robot" size={15}/><span>{activeName}</span></span><span className="version">v0.9.0</span></div>
     </header>
     {pendant.dialogOpen && <PairingDialog session={pendant.session} busy={pendant.busy} error={pendant.error} onClose={pendant.closeDialog} onStart={() => void pendant.start()} onStop={() => void pendant.disconnect()}/>}
     <main className="workspace" data-active-view={activeView} data-left-collapsed={leftCollapsed} inert={homeBusy || Boolean(homeError) || closeState !== null || removeObject !== null || pendant.dialogOpen}>
@@ -1361,14 +1362,16 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
       pathName={program.paths.find(path => path.id === planningPathId)!.name} modelName={activeName}
       initialTargets={(program.paths.find(path => path.id === planningPathId)?.surface?.points ?? program.pointsForPath(planningPathId)).map(point => pathPointToWorld(graph, planningPathId, point.pose))}
       autoAdjustSupported={!genericModel} surfaceOptions={surfaces} initialCollision={getPathCollisionSettings(program.paths.find(path => path.id === planningPathId)!)}
+      zoneOptions={workspace.zones} previousReport={planningReports[planningPathId]}
+      onReport={report => setPlanningReports(previous => ({ ...previous, [planningPathId]: report }))}
       targetsReadOnly={Boolean(program.paths.find(path => path.id === planningPathId)?.surface)}
       contextKey={planningContextKey}
-      onPlan={(input, signal) => {
+      onPlan={(input, signal, onProgress) => {
         const path = program.paths.find(path => path.id === planningPathId)!;
         if (path.surface) { const reason = surfacePathGeometryReason(path, graph, surfaces); if (reason) throw new Error(reason); }
         const { collision, ...motion } = input;
         return planGrindingPath(makeGrindingRequest({ ...motion, startJoints: [...displayJoints] as JointAngles, allowDetours: !input.autoAdjust && !path.surface,
-          checkRobot: collision.robot, checkTool: collision.tool === true, collisionMeshes: pathCollisionMeshes(collision, surfaces) }), signal);
+          checkRobot: collision.robot, checkTool: collision.tool === true, collisionMeshes: pathCollisionMeshes(collision, surfaces) }), signal, onProgress);
       }}
       onPreview={setPlanningPreview} onApply={applyGrindingPath} onClose={() => { setPlanningPathId(null); setPlanningPreview(null); }}/>}
     {closeState === null && objectMenu && <SceneObjectMenu x={objectMenu.x} y={objectMenu.y} trigger={objectMenu.trigger} label={objectMenu.kind === 'path' ? 'Path 右键菜单' : objectMenu.kind === 'target' ? '目标点右键菜单' : sceneRemovalLabel(objectMenu.kind).replace(/^删除/, '') + '右键菜单'} onClose={() => setObjectMenu(null)} actions={objectMenu.kind === 'path' ? [

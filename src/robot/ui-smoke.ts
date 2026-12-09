@@ -1,7 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { nativeDesktop, solveMotion } from './client';
 import type { JointAngles, PlanRequest, PlanResult, Pose } from './types';
-import type { GrindingRequest, GrindingResult } from './grinding-types';
+import type { GrindingDiagnosticEvent, GrindingDiagnostics, GrindingRequest, GrindingResult } from './grinding-types';
+import { planGrindingPath } from './grinding';
 import { validateGrindingResult } from './grinding-validation';
 import { forwardKinematics, normalizeQuaternion, quaternionDistanceDeg } from './kinematics';
 import { getRobotModel } from './model';
@@ -342,6 +343,53 @@ export async function runNativeUiSmoke(request: PlanRequest, show: (result: Plan
       || quaternionDistanceDeg(autoResult.waypoints[0].pose.orientation,autoRequest.targets[0].orientation)<1
       || autoResult.waypoints.some(point=>point.configuration?.[3]!==autoResult.waypoints[0].configuration?.[3]))throw new Error('Native auto path IPC did not rescue collision with continuous local-Z adjusted robtargets');
     nativeEvidence.autoPath={targets:autoResult.waypoints.length,checkedIntervals:autoResult.checkedIntervals,rollCollisionRescued:true,continuousConfiguration:true,startsAtFirstTarget:true};
+    stage = 'backtracking-path-channel';
+    // Use the production client so the installed WebView exercises the actual
+    // Tauri Channel, ordered deltas, immutable snapshots and final-result flush.
+    const snapshots: { value: GrindingDiagnostics; count: number; metadata: string }[] = [];
+    const eventFingerprints: string[] = [];
+    const metadata = ({ events: _events, ...value }: GrindingDiagnostics) => JSON.stringify(value);
+    const backtracking = await planGrindingPath({ ...autoRequest, autoStrategy: 'backtracking' }, undefined, value => {
+      const previous = snapshots.at(-1);
+      if (value.autoStrategy !== 'backtracking' || !value.basePose || !Object.isFrozen(value) || !Object.isFrozen(value.events)
+        || !Object.isFrozen(value.basePose) || !Object.isFrozen(value.targets) || value.targets.some(point => !Object.isFrozen(point))
+        || value.events.length < eventFingerprints.length
+        || previous?.value.events.some((event, index) => event !== value.events[index])) throw new Error('Installed native Channel reordered planning events or changed immutable progress');
+      for (let index = eventFingerprints.length; index < value.events.length; index++) {
+        const event = value.events[index];
+        if (!Object.isFrozen(event) || [event.fromCandidate, event.toCandidate].some(candidate => candidate
+          && [candidate, candidate.pose, candidate.pose.position, candidate.pose.orientation, candidate.joints, candidate.configuration].some(part => !Object.isFrozen(part)))) throw new Error('Installed native Channel exposed mutable candidate evidence');
+        eventFingerprints.push(JSON.stringify(event));
+      }
+      snapshots.push({ value, count: value.events.length, metadata: metadata(value) });
+    });
+    const trace = backtracking.diagnostics;
+    if (backtracking.status !== 'success' || backtracking.waypoints.length !== 3 || !trace
+      || trace.autoStrategy !== 'backtracking' || trace.droppedEvents !== 0 || !snapshots.length
+      || trace.events.length !== eventFingerprints.length
+      || trace.events.some((event, index) => JSON.stringify(event) !== eventFingerprints[index])
+      || quaternionDistanceDeg(backtracking.waypoints[0].pose.orientation, autoRequest.targets[0].orientation) < 1
+      || backtracking.waypoints.some(point => point.configuration?.[3] !== backtracking.waypoints[0].configuration?.[3])) throw new Error('Installed native scheme 2 did not stream its complete successful collision-rescue evidence');
+    const lastProgress = snapshots.at(-1)!.value;
+    if (snapshots.some(snapshot => snapshot.value.events.length !== snapshot.count || metadata(snapshot.value) !== snapshot.metadata
+      || snapshot.value.events.some((event, index) => event !== lastProgress.events[index]))) throw new Error('Installed native Channel changed an earlier planning snapshot');
+    const endpointKey = (event: GrindingDiagnosticEvent) => JSON.stringify([event.fromCandidate, event.toCandidate]);
+    const pending = new Map<string, number>();
+    let attempts = 0, movementResults = 0;
+    for (const event of trace.events) {
+      if (event.code === 'connection_attempt') {
+        if (!event.fromCandidate || !event.toCandidate) throw new Error('Installed scheme 2 movement log omitted a robtarget endpoint');
+        const key = endpointKey(event); pending.set(key, (pending.get(key) ?? 0) + 1); attempts++;
+      } else if (event.stage === 'connection' && event.outcome !== 'info' && event.fromCandidate && event.toCandidate) {
+        const key = endpointKey(event), count = pending.get(key) ?? 0;
+        if (count) { pending.set(key, count - 1); movementResults++; }
+      }
+    }
+    if (attempts < 2 || movementResults !== attempts || [...pending.values()].some(count => count !== 0)
+      || !trace.events.some(event => event.code === 'select_first' && event.toCandidate)) throw new Error('Installed scheme 2 did not pair each movement attempt with its result');
+    nativeEvidence.backtrackingPath = { targets: backtracking.waypoints.length, progressSnapshots: snapshots.length,
+      events: trace.events.length, attempts, movementResults, orderedChannel: true, immutableSnapshots: true,
+      rollCollisionRescued: true, bothRobtargetEndpoints: true };
     nativeEvidence.grinding = { samples: grinding.path.length, waypoints: grinding.waypoints.length, checkedIntervals: grinding.checkedIntervals,
       worldBase: grindingBase, flangeToTcp: grindingTool, targetPosesPreserved: true, continuousConfigurations: true, startPreserved: true, blockedApproachRejected: true };
     stage = 'bundled-model';

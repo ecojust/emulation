@@ -8,7 +8,7 @@ use emulation_core::{
     generic_endpoint_inspection::{GenericEndpointRequest, GenericIkSolution},
     generic_planner::{GenericPlanRequest, GenericPlanResult},
     generic_pose_planner::{GenericPosePlanRequest, GenericPosePlanResult},
-    grinding::{GrindingRequest, GrindingResult},
+    grinding::{GrindingProgress, GrindingRequest, GrindingResult},
     program::ProgramExportRequest,
     surface::{SurfaceRequest, SurfaceResult},
     types::{IkSolution, PlanRequest, PlanResult},
@@ -251,6 +251,34 @@ async fn save_project_package(
 }
 
 #[tauri::command]
+async fn save_planning_diagnostics(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    text: String,
+) -> Result<Option<String>, String> {
+    if window.label() != "main" {
+        return Err("规划记录只能从本机工作区导出".into());
+    }
+    emulation_desktop::planning_diagnostics::validate_text(&text)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(selected) = app.dialog().file()
+            .set_parent(&window)
+            .set_title("导出规划记录")
+            .add_filter("规划诊断 JSON", &["json"])
+            .set_file_name("planning-diagnostics.json")
+            .blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let path = selected.into_path().map_err(|_| "请选择本机规划记录保存路径")?;
+        emulation_desktop::planning_diagnostics::write_report(&path, &text)?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|_| "规划记录保存未能完成")?
+}
+
+#[tauri::command]
 async fn preview_program(
     engine: State<'_, Arc<Engine>>,
     request_id: String,
@@ -306,9 +334,18 @@ async fn plan_grinding_path(
     engine: State<'_, Arc<Engine>>,
     request_id: String,
     request: GrindingRequest,
+    on_progress: Option<tauri::ipc::Channel<GrindingProgress>>,
 ) -> Result<GrindingResult, String> {
+    let work = match on_progress {
+        Some(channel) => Work::GrindingWithProgress {
+            request,
+            // A closed frontend must never panic the sole numerical worker.
+            on_progress: Box::new(move |progress| { let _ = channel.send(progress); }),
+        },
+        None => Work::Grinding(request),
+    };
     match engine
-        .submit(request_id, Work::Grinding(request))?
+        .submit(request_id, work)?
         .await
         .map_err(|_| "路径规划未完成")??
     {
@@ -599,6 +636,7 @@ fn main() {
             save_robot_source,
             open_project_package,
             save_project_package,
+            save_planning_diagnostics,
             solve_generic_motion,
             solve_generic_pose_motion,
             inspect_generic_endpoint,

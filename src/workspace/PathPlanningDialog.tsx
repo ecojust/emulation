@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import Icon from '../ui/Icon';
 import { normalizeQuaternion } from '../robot/kinematics';
 import type { Pose, Quaternion, Vec3 } from '../robot/types';
-import type { GrindingInput, GrindingResult, GrindingSuccess } from '../robot/grinding-types';
+import type { GrindingAutoStrategy, GrindingDiagnostics, GrindingInput, GrindingResult, GrindingSuccess } from '../robot/grinding-types';
 import type { PathCollisionSelection } from './path-collision';
 import './path-planning.css';
+import PlanningDiagnostics from './PlanningDiagnostics';
 
 export type PathPlanningInput = GrindingInput & { collision: PathCollisionSelection };
+export type PlanningReport = { result: GrindingResult; objectNames: Record<string, string> };
 
 export function parseGrindingTargets(text: string, autoAdjust = false): Pose[] {
   const rows = text.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
@@ -31,15 +33,18 @@ export interface PathPlanningDialogProps {
   initialTargets: Pose[];
   contextKey: string;
   surfaceOptions: readonly { id: string; name: string }[];
+  zoneOptions?: readonly { id: string; name: string }[];
+  previousReport?: PlanningReport;
+  onReport?: (report: PlanningReport) => void;
   initialCollision?: PathCollisionSelection;
   targetsReadOnly?: boolean;
   autoAdjustSupported?: boolean;
-  onPlan: (input: PathPlanningInput, signal: AbortSignal) => Promise<GrindingResult>;
+  onPlan: (input: PathPlanningInput, signal: AbortSignal, onProgress?: (diagnostics: GrindingDiagnostics) => void) => Promise<GrindingResult>;
   onPreview: (result: GrindingSuccess | null) => void;
   onApply: (result: GrindingSuccess, input: PathPlanningInput) => void;
   onClose: () => void;
 }
-export default function PathPlanningDialog({ pathName, modelName, initialTargets, contextKey, surfaceOptions, initialCollision, targetsReadOnly = false, autoAdjustSupported = true, onPlan, onPreview, onApply, onClose }: PathPlanningDialogProps) {
+export default function PathPlanningDialog({ pathName, modelName, initialTargets, contextKey, surfaceOptions, zoneOptions = [], previousReport, onReport, initialCollision, targetsReadOnly = false, autoAdjustSupported = true, onPlan, onPreview, onApply, onClose }: PathPlanningDialogProps) {
   const dialog = useRef<HTMLDialogElement>(null), active = useRef<AbortController | null>(null);
   const callbacks = useRef({ onPreview, onClose }); callbacks.current = { onPreview, onClose };
   const mounted = useRef(true), context = useRef(contextKey), previousContext = useRef(contextKey); context.current = contextKey;
@@ -49,7 +54,12 @@ export default function PathPlanningDialog({ pathName, modelName, initialTargets
   const [busy, setBusy] = useState(false), [message, setMessage] = useState('');
   const [result, setResult] = useState<{ value: GrindingSuccess; input: PathPlanningInput; context: string } | null>(null);
   const [failed, setFailed] = useState(false), [previewMode, setPreviewMode] = useState(false);
+  const [report, setReport] = useState<PlanningReport | null>(null);
+  const [progress, setProgress] = useState<GrindingDiagnostics | null>(null);
+  const progressRef = useRef<GrindingDiagnostics | null>(null);
+  const [historicalReport] = useState(previousReport);
   function invalidate() {
+    setReport(null); setProgress(null); progressRef.current = null;
     active.current?.abort(); active.current = null; setBusy(false); setResult(null); setFailed(false); setMessage('');
     callbacks.current.onPreview(null);
   }
@@ -74,6 +84,7 @@ export default function PathPlanningDialog({ pathName, modelName, initialTargets
     focusTarget?.focus({ preventScroll: true });
   }, [previewMode]);
   useEffect(() => {
+    setReport(null); setProgress(null); progressRef.current = null;
     active.current?.abort(); active.current = null; setBusy(false); setResult(null); setFailed(false);
     callbacks.current.onPreview(null);
     if (previousContext.current !== contextKey) setMessage('场景或路径已改变，请重新生成路径。');
@@ -84,7 +95,16 @@ export default function PathPlanningDialog({ pathName, modelName, initialTargets
     invalidate();
     setCollision(initialCollision ?? { robot: true, surfaceIds: [] });
   }, [savedCollisionKey]);
-  async function generate(autoAdjust = false) {
+  function cancelPlanning() {
+    const partial = progressRef.current;
+    invalidate(); setMessage('已取消计算，原路径保持不变。');
+    if (partial) {
+      const diagnostics = { ...partial, targets: partial.targets.map(({ selected: _selected, ...point }) => point) };
+      const record: PlanningReport = { result: { status: 'failure', code: 'cancelled', message: '已取消计算；以下为取消前收到的日志，未完成路径验证。', diagnostics }, objectNames: Object.fromEntries([...surfaceOptions, ...zoneOptions].map(object => [object.id, object.name])) };
+      setReport(record); onReport?.(record);
+    }
+  }
+  async function generate(autoAdjust = false, autoStrategy: GrindingAutoStrategy = 'global') {
     invalidate();
     let operation: AbortController | null = null;
     try {
@@ -92,12 +112,16 @@ export default function PathPlanningDialog({ pathName, modelName, initialTargets
       const speedMmPerSecond = speed.trim() ? Number(speed) : NaN, clearanceMm = clearance.trim() ? Number(clearance) : NaN;
       if (!Number.isFinite(speedMmPerSecond) || speedMmPerSecond < 1 || speedMmPerSecond > 2000) throw new Error('打磨速度须在 1 至 2000 mm/s 内。');
       if (!Number.isFinite(clearanceMm) || clearanceMm < 0 || clearanceMm > 1000) throw new Error('最小安全间距须在 0 至 1000 mm 内。');
-      const input: PathPlanningInput = { targets: poses, speedMmPerSecond, clearanceMm, autoAdjust, collision };
+      const input: PathPlanningInput = { targets: poses, speedMmPerSecond, clearanceMm, autoAdjust, ...(autoAdjust ? { autoStrategy } : {}), collision };
       const controller = new AbortController(), startedContext = context.current;
-      operation = controller; active.current = controller; setBusy(true); setMessage(autoAdjust ? '正在逐点筛选无碰撞 robconf 并搜索连续组合；原姿态无解时再尝试 RZ 旋转…' : '正在检查可达性、关节连续性和整条路径的碰撞…');
-      const planned = await onPlan(input, controller.signal);
+      operation = controller; active.current = controller; setBusy(true); setMessage(autoAdjust ? autoStrategy === 'backtracking' ? '方案2：正在逐段尝试候选，后继无解时回退替换前一点；日志持续更新…' : '方案1：正在筛选候选并搜索完整连续组合；日志持续更新…' : '正在检查可达性、关节连续性和整条路径的碰撞…');
+      const planned = await onPlan(input, controller.signal, diagnostics => {
+        if (mounted.current && active.current === controller && !controller.signal.aborted && context.current === startedContext) { progressRef.current = diagnostics; setProgress(diagnostics); }
+      });
       if (!mounted.current || active.current !== controller || controller.signal.aborted || context.current !== startedContext) return;
-      active.current = null; operation = null; setBusy(false);
+      active.current = null; operation = null; setBusy(false); setProgress(null); progressRef.current = null;
+      const record = { result: planned, objectNames: Object.fromEntries([...surfaceOptions, ...zoneOptions].map(object => [object.id, object.name])) };
+      setReport(record); onReport?.(record);
       if (planned.status !== 'success') { setFailed(true); setMessage(planned.message); return; }
       if (autoAdjust) { onApply(planned, input); close(); return; }
       setResult({ value: planned, input, context: startedContext });
@@ -105,7 +129,16 @@ export default function PathPlanningDialog({ pathName, modelName, initialTargets
       onPreview(planned);
     } catch (error) {
       if (!mounted.current || (operation && active.current !== operation) || (error instanceof DOMException && error.name === 'AbortError')) return;
-      active.current = null; setBusy(false); setFailed(true); setMessage(error instanceof Error ? error.message : '路径规划失败。');
+      active.current = null; setBusy(false); setFailed(true);
+      const failureMessage = error instanceof Error ? error.message : '路径规划失败。';
+      setMessage(failureMessage);
+      const partial = progressRef.current;
+      if (partial) {
+        const diagnostics = { ...partial, targets: partial.targets.map(({ selected: _selected, ...point }) => point) };
+        const record: PlanningReport = { result: { status: 'failure', code: 'interrupted', message: failureMessage, diagnostics }, objectNames: Object.fromEntries([...surfaceOptions, ...zoneOptions].map(object => [object.id, object.name])) };
+        setReport(record); onReport?.(record);
+      }
+      setProgress(null); progressRef.current = null;
     }
   }
   const validResult = result?.context === contextKey ? result : null;
@@ -122,7 +155,7 @@ export default function PathPlanningDialog({ pathName, modelName, initialTargets
         {feedback}
         {!validResult && <p>场景已改变，请返回编辑后重新生成。</p>}
       </> : <>
-      <p>生成路径会保留指定姿态；一键自动规划先逐点筛选原姿态下无碰撞的 robconf，搜索整条路径连续的组合，无解时再尝试局部 RZ 旋转。</p>
+      <p>生成路径保留指定姿态。方案1搜索完整连续组合；方案2从首点开始逐段尝试，通过后前进，后继候选全部失败时回退替换前一点。两种自动方案都先尝试原姿态，无完整路径时再扩大局部 RZ 范围。</p>
       <label className="field-label">目标点列表 <small>世界坐标 mm · 四元数 [w, x, y, z]</small><textarea aria-label="目标点列表" spellCheck={false} readOnly={targetsReadOnly} value={targets} onChange={event => changeTargets(event.target.value)} placeholder={'X Y Z qw qx qy qz\n每行一个目标点，至少两行'}/></label>
       <p className="field-hint">每行：X Y Z qw qx qy qz，支持空格或逗号分隔。每个目标点的位置与姿态都是规划约束；不同目标点可以使用不同姿态。</p>
       <p className="field-hint">规划会结合当前机器人、工具和禁入区，选择衔接连续的逆解；ABB 同时记录对应 robconf。无法找到连续且安全的路径时，保留原路径并报告原因。</p>
@@ -137,8 +170,11 @@ export default function PathPlanningDialog({ pathName, modelName, initialTargets
       <div className="planning-options"><label>打磨速度 <small>mm/s</small><input type="number" min="1" max="2000" aria-label="打磨速度" value={speed} onChange={event => { invalidate(); setSpeed(event.target.value); }}/></label><label>最小安全间距 <small>mm</small><input type="number" min="0" max="1000" step="any" aria-label="最小安全间距" value={clearance} onChange={event => { invalidate(); setClearance(event.target.value); }}/></label></div>
       <p className="field-hint">按所选机器人／工具与模型检查整段运动，并保留完整禁入区检查；包络重叠而无法证明间距时拒绝生成。路径中的绕行点为转移段。场景几何检查不代表控制器或实机验收。</p>
       {feedback}
+      {progress && !report && <PlanningDiagnostics key="live" value={progress} live={busy} objectNames={Object.fromEntries([...surfaceOptions, ...zoneOptions].map(object => [object.id, object.name]))}/>}
+      {report?.result.diagnostics && <PlanningDiagnostics value={report.result.diagnostics} result={report.result} failedTarget={report.result.status === 'failure' ? report.result.failedTarget : undefined} objectNames={report.objectNames}/>}
+      {!report && !progress && historicalReport?.result.diagnostics && <details><summary>上次规划过程（历史记录）</summary><p>这是上次计算的快照，不代表当前场景已通过验证。重新计算后以新结果为准。</p><PlanningDiagnostics value={historicalReport.result.diagnostics} result={historicalReport.result} failedTarget={historicalReport.result.status === 'failure' ? historicalReport.result.failedTarget : undefined} objectNames={historicalReport.objectNames}/></details>}
       </>}
     </div>
-    <footer>{!previewMode && <button type="button" disabled={busy || !autoAdjustSupported} title={autoAdjustSupported ? undefined : '自动 robconf 调整目前仅支持 ABB'} onClick={() => void generate(true)}><Icon name="route" size={15}/>一键自动规划并应用</button>}<div>{previewMode ? <button type="button" data-return-to-edit onClick={() => setPreviewMode(false)}>返回编辑</button> : busy ? <button type="button" onClick={() => { invalidate(); setMessage('已取消计算，原路径保持不变。'); }}>取消计算</button> : <button type="button" onClick={() => void generate(false)}><Icon name="route" size={15}/>生成路径</button>}</div>{!previewMode && <button type="button" disabled={!validResult || busy} onClick={() => { if (validResult) { onPreview(validResult.value); setPreviewMode(true); } }}>预览路径</button>}<button type="button" disabled={!validResult || busy} onClick={() => { if (validResult) { try { onApply(validResult.value, validResult.input); close(); } catch (error) { invalidate(); setFailed(true); setMessage(error instanceof Error ? error.message : '应用路径失败。'); } } }}>应用到路径</button></footer>
+    <footer>{!previewMode && <><button type="button" disabled={busy || !autoAdjustSupported} title={autoAdjustSupported ? '方案1：完整组合搜索' : '自动 robconf 调整目前仅支持 ABB'} onClick={() => void generate(true)}><Icon name="route" size={15}/>一键自动规划并应用</button><button type="button" disabled={busy || !autoAdjustSupported} title={autoAdjustSupported ? '方案2：逐段尝试，失败后回退替换前一点' : '自动 robconf 调整目前仅支持 ABB'} onClick={() => void generate(true, 'backtracking')}><Icon name="route" size={15}/>方案2：逐段回溯并应用</button></>}<div>{previewMode ? <button type="button" data-return-to-edit onClick={() => setPreviewMode(false)}>返回编辑</button> : busy ? <button key="cancel-planning" type="button" onClick={cancelPlanning}>取消计算</button> : <button key="generate-planning" type="button" onClick={() => void generate(false)}><Icon name="route" size={15}/>生成路径</button>}</div>{!previewMode && <button type="button" disabled={!validResult || busy} onClick={() => { if (validResult) { onPreview(validResult.value); setPreviewMode(true); } }}>预览路径</button>}<button type="button" disabled={!validResult || busy} onClick={() => { if (validResult) { try { onApply(validResult.value, validResult.input); close(); } catch (error) { invalidate(); setFailed(true); setMessage(error instanceof Error ? error.message : '应用路径失败。'); } } }}>应用到路径</button></footer>
   </dialog>;
 }

@@ -13,7 +13,16 @@ pub struct GrindingCollisionMesh {
 }
 
 pub struct PreparedGrindingCollision {
-    meshes: Vec<TriangleMesh>,
+    meshes: Vec<(String, TriangleMesh)>,
+}
+
+/// Evidence for the first blocking pair. The body index is relative to the
+/// supplied boxes; callers applying a selection slice restore its offset.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GrindingMeshCollision {
+    pub object_id: String,
+    pub body_index: usize,
+    pub reason: String,
 }
 impl PreparedGrindingCollision {
     pub fn new<F: FnMut() -> bool>(meshes: &[GrindingCollisionMesh], cancel: &mut F) -> Result<Self, String> {
@@ -24,7 +33,7 @@ impl PreparedGrindingCollision {
             if mesh.id.trim().is_empty() || mesh.id.len() > 128 || !ids.insert(&mesh.id) {
                 return Err("碰撞模型标识无效或重复。".into());
             }
-            prepared.push(TriangleMesh::from_positions_cancellable(&mesh.positions, cancel)?);
+            prepared.push((mesh.id.clone(), TriangleMesh::from_positions_cancellable(&mesh.positions, cancel)?));
         }
         Ok(Self { meshes: prepared })
     }
@@ -32,15 +41,26 @@ impl PreparedGrindingCollision {
     /// The caller chooses which boxes participate (robot and/or tool). Both a
     /// confirmed intersection and an uncertain solid interior block acceptance.
     pub fn clear<F: FnMut() -> bool>(&self, boxes: &[OrientedBox], padding: f64, cancel: &mut F) -> Result<bool, String> {
+        Ok(self.inspect(boxes, padding, cancel)?.is_none())
+    }
+
+    pub fn inspect<F: FnMut() -> bool>(&self, boxes: &[OrientedBox], padding: f64, cancel: &mut F) -> Result<Option<GrindingMeshCollision>, String> {
         if !padding.is_finite() || padding < 0. { return Err("碰撞检查间距无效。".into()); }
-        for body in boxes {
+        for (body_index, body) in boxes.iter().enumerate() {
             let query = QueryBox { center: body.center_mm(), axes: body.axes(), half: body.half_size_mm().map(|v| v + padding) };
-            for mesh in &self.meshes {
-                if mesh.query_cancellable(&query, cancel)? != Contact::Clear { return Ok(false); }
+            for (object_id, mesh) in &self.meshes {
+                let reason = match mesh.query_cancellable(&query, cancel)? {
+                    Contact::Clear => continue,
+                    Contact::Hit => "hit",
+                    Contact::Uncertain => "uncertain",
+                };
+                return Ok(Some(GrindingMeshCollision {
+                    object_id: object_id.clone(), body_index, reason: reason.into(),
+                }));
             }
         }
         if cancel() { return Err("干涉检查已取消。".into()); }
-        Ok(true)
+        Ok(None)
     }
 }
 
@@ -76,5 +96,29 @@ mod tests {
         mesh.positions[0] = f64::NAN;
         assert!(PreparedGrindingCollision::new(&[mesh], &mut || false).is_err());
         assert!(PreparedGrindingCollision::new(&[cube(),cube()], &mut || false).is_err());
+    }
+    #[test]
+    fn evidence_identifies_the_blocking_mesh_and_selected_body() {
+        let mut distant = cube();
+        distant.id = "distant".into();
+        for x in distant.positions.iter_mut().step_by(3) { *x += 100.; }
+        let selected = PreparedGrindingCollision::new(&[distant, cube()], &mut || false).unwrap();
+        let evidence = selected.inspect(&[body(10.,0.1),body(1.1,0.2)],0.,&mut || false).unwrap().unwrap();
+        assert_eq!(evidence, GrindingMeshCollision { object_id:"cube".into(),body_index:1,reason:"hit".into() });
+        assert!(selected.inspect(&[body(10.,0.1)],0.,&mut || false).unwrap().is_none());
+        // Padding is part of the queried envelope and can change a clear pair
+        // into a hit without changing which object or body the evidence names.
+        assert_eq!(selected.inspect(&[body(2.,0.1)],1.,&mut || false).unwrap().unwrap().reason,"hit");
+    }
+    #[test]
+    fn evidence_distinguishes_uncertain_interiors_from_contact() {
+        let mut open = cube(); open.positions.truncate(9 * 10);
+        open.id = "open".into();
+        let selected = PreparedGrindingCollision::new(&[open], &mut || false).unwrap();
+        assert_eq!(selected.inspect(&[body(0.,0.1)],0.,&mut || false).unwrap().unwrap(),
+            GrindingMeshCollision { object_id:"open".into(),body_index:0,reason:"uncertain".into() });
+        assert_eq!(selected.inspect(&[body(1.1,0.2)],0.,&mut || false).unwrap().unwrap().reason,"hit");
+        assert!(selected.inspect(&[body(0.,0.1)],0.,&mut || true).is_err());
+        assert!(selected.inspect(&[],f64::NAN,&mut || false).is_err());
     }
 }

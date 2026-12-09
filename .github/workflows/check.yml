@@ -66,7 +66,7 @@ jobs:
           EMULATION_CHROMIUM: /usr/bin/google-chrome
           EMULATION_UI_PREVIEW: "1"
       - name: Verify bundled automatic path adjustment and imported collisions
-        run: npm run test:ui -- tests/ui/path-auto-adjust-production.spec.ts --output=test-results-auto-adjust --reporter=line,github
+        run: npm run test:ui -- tests/ui/path-auto-adjust-production.spec.ts tests/ui/path-backtracking.spec.ts --output=test-results-auto-adjust --reporter=line,github
         env:
           EMULATION_CHROMIUM: /usr/bin/google-chrome
           EMULATION_UI_PREVIEW: "1"

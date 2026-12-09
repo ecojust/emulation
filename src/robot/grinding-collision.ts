@@ -25,6 +25,7 @@ export function validateGrindingCollisionMeshes(value: unknown): asserts value i
 }
 export class PreparedGrindingCollision {
   private readonly meshes: CollisionMesh[] = [];
+  private readonly ids: string[] = [];
   constructor(meshes: GrindingCollisionMesh[], private readonly cancel: () => boolean = () => false) {
     validateGrindingCollisionMeshes(meshes);
     try {
@@ -33,28 +34,33 @@ export class PreparedGrindingCollision {
         const geometry = new BufferGeometry();
         // Retain world-space f64 coordinates; never quantize imported geometry.
         geometry.setAttribute('position', new BufferAttribute(new Float64Array(mesh.positions), 3));
-        try { this.meshes.push(buildImportedCollisionMesh(geometry)); } finally { geometry.dispose(); }
+        try { this.meshes.push(buildImportedCollisionMesh(geometry)); this.ids.push(mesh.id); } finally { geometry.dispose(); }
       }
       this.check();
     } catch (error) { this.dispose(); throw error; }
   }
   private check() { if (this.cancel()) throw new Error('干涉检查已取消。'); }
   clear(boxes: readonly LinkBoundingBox[], padding: number): boolean {
+    return this.firstCollision(boxes, padding) === null;
+  }
+  /** First blocking pair, preserving the kernel's contact/unknown distinction. */
+  firstCollision(boxes: readonly LinkBoundingBox[], padding: number): { objectId: string; bodyIndex: number; reason: 'hit' | 'uncertain' } | null {
     if (!Number.isFinite(padding) || padding < 0) throw new Error('碰撞检查间距无效。');
-    for (const box of boxes) {
+    for (const [bodyIndex, box] of boxes.entries()) {
       const dot = (a: Vec3, b: Vec3) => a.reduce((sum,v,i) => sum+v*b[i],0);
       // Express world triangles in the queried OBB's coordinates, where it is
       // axis aligned. The existing BVH kernel then checks contact and interiors.
       const [a,b,c] = box.axes;
       const worldToBox: Mat4 = [...a,-dot(a,box.centerMm),...b,-dot(b,box.centerMm),...c,-dot(c,box.centerMm),0,0,0,1];
       const zone = {enabled:true,centerMm:[0,0,0] as Vec3,sizeMm:box.halfSizeMm.map(v => 2*(v+padding)) as Vec3};
-      for (const mesh of this.meshes) {
+      for (const [meshIndex, mesh] of this.meshes.entries()) {
         this.check();
-        if (inspectMeshZone(mesh,worldToBox,zone,this.cancel) !== 'clear') return false;
+        const reason = inspectMeshZone(mesh,worldToBox,zone,this.cancel);
+        if (reason !== 'clear') return { objectId: this.ids[meshIndex], bodyIndex, reason };
       }
     }
     this.check();
-    return true;
+    return null;
   }
-  dispose() { for (const mesh of this.meshes) mesh.geometry.dispose(); this.meshes.length = 0; }
+  dispose() { for (const mesh of this.meshes) mesh.geometry.dispose(); this.meshes.length = 0; this.ids.length = 0; }
 }
