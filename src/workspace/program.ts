@@ -297,6 +297,23 @@ export function appendSurfacePathPoints(program: RobotProgram, pathId: string, s
   const changed = withSurface(program, pathId, data); checkTotalPoints(changed);
   return { program: changed, value: points };
 }
+/** Clicks extend the selected manual Path in order; solving is a separate transaction. */
+export function appendManualSurfacePoints(program: RobotProgram, pathId: string, samples: readonly SurfacePathSample[], ids?: readonly string[]): ProgramChange<readonly SurfacePathPoint[]> {
+  const path = program.paths.find(item => item.id === pathId);
+  if (!path) throw new Error('Path已不存在。');
+  if (!samples.length || samples.length > SURFACE_PATH_LIMITS.uvPoints) throw new Error('手动路径需要1至256个表面点。');
+  const existing = path.surface;
+  if (existing && existing.kind !== 'manual') throw new Error('此Path保存自动生成路径或区域，请新建Path手动添加模型点。');
+  if (!existing && path.pointIds.length) throw new Error('此Path已有示教点，请新建空Path手动添加模型点。');
+  if (existing?.invalidated) throw new Error('模型已改变，请先清空手动路径或新建Path重新点选。');
+  const nextNumber = Math.max(0, ...(existing?.points ?? []).map(point => Number(/^S(\d+)$/.exec(point.name)?.[1] ?? 0))) + 1;
+  const points = sampledPoints(program, samples, ids, nextNumber), first = points[0].pick;
+  const data = validateSurfacePath({ kind: 'manual', revision: existing ? existing.revision + 1 : 0,
+    surfaceId: existing?.surfaceId ?? first.surfaceId, surfaceRevision: existing?.surfaceRevision ?? first.surfaceRevision,
+    points: [...existing?.points ?? [], ...points], controlPointIds: [] });
+  const changed = withSurface(program, pathId, data); checkTotalPoints(changed);
+  return { program: changed, value: points };
+}
 export function setSurfacePathControl(program: RobotProgram, pathId: string, pointId: string, enabled: boolean): RobotProgram {
   const { surface } = requireSurfacePath(program, pathId);
   if (surface.kind !== 'region' || surface.invalidated) throw new Error('只能设置有效点选区域的控制点。');
@@ -314,7 +331,7 @@ export function removeSurfacePathPoint(program: RobotProgram, pathId: string, po
   const points = surface.points.filter(point => point.id !== pointId);
   const { resolvedRevision: _resolved, ...geometry } = surface;
   return withSurface(program, pathId, points.length ? validateSurfacePath({ ...geometry, revision: surface.revision + 1, points,
-    controlPointIds: surface.controlPointIds.filter(id => id !== pointId), ...(surface.kind !== 'region' ? { invalidated: true } : {}) }) : undefined);
+    controlPointIds: surface.controlPointIds.filter(id => id !== pointId), ...(surface.kind !== 'region' && surface.kind !== 'manual' ? { invalidated: true } : {}) }) : undefined);
 }
 export function clearSurfacePath(program: RobotProgram, pathId: string): RobotProgram {
   const path = program.paths.find(item => item.id === pathId);

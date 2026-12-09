@@ -3,7 +3,7 @@ import { getProgramProfile } from './program-templates';
 import {
   captureProgramPointToPath, createProgramPath, createProgramPathFromSnapshots, createProgramStore, getProgramPathPoints, removeProgramPath,
   removeProgramPoint, renameProgramPath, replaceRobotProgram, replaceProgramPathPoints, updateProgramPoint,
-  appendSurfacePathPoints, setSurfacePathControl, removeSurfacePathPoint, clearSurfacePath, createSurfaceUvPath, createSurfaceProjectionPath, resolveSurfacePath, invalidateSurfacePaths, invalidateSurfaceSolutions,
+  appendSurfacePathPoints, appendManualSurfacePoints, setSurfacePathControl, removeSurfacePathPoint, clearSurfacePath, createSurfaceUvPath, createSurfaceProjectionPath, resolveSurfacePath, invalidateSurfacePaths, invalidateSurfaceSolutions,
   type CreateSurfaceUvOptions,
   type PathPlanningSettings, type ProgramPath, type ProgramPoint, type ProgramSnapshot, type RobotProgram, type ProgramStore,
 } from './program';
@@ -56,6 +56,9 @@ export function useProgram(modelId: string | null, initialStore?: ProgramStore) 
     renamePath(id: string, name: string): void { commit(renameProgramPath(active(), id, name)); },
     appendSurfacePoints(pathId: string, samples: readonly SurfacePathSample[], ids?: readonly string[]): readonly SurfacePathPoint[] {
       const changed = appendSurfacePathPoints(active(), pathId, samples, ids); commit(changed.program); return changed.value;
+    },
+    appendManualSurfacePoints(pathId: string, samples: readonly SurfacePathSample[], ids?: readonly string[]): readonly SurfacePathPoint[] {
+      const changed = appendManualSurfacePoints(active(), pathId, samples, ids); commit(changed.program); return changed.value;
     },
     setSurfaceControl(pathId: string, pointId: string, enabled: boolean): void { commit(setSurfacePathControl(active(), pathId, pointId, enabled)); },
     removeSurfacePoint(pathId: string, pointId: string): void { commit(removeSurfacePathPoint(active(), pathId, pointId)); },

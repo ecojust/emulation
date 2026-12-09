@@ -24,7 +24,7 @@ export interface SurfacePathPoint extends SurfacePathSample {
   readonly name: string;
 }
 export interface SurfacePathData {
-  readonly kind: 'region' | 'uv' | 'projection';
+  readonly kind: 'region' | 'uv' | 'projection' | 'manual';
   readonly revision: number;
   readonly surfaceId: string;
   readonly surfaceRevision: number;
@@ -80,7 +80,7 @@ export function validateSurfacePathSample(value: unknown): SurfacePathSample {
 }
 /** Validation is bounded and preserves exact poses instead of normalizing/round-tripping them. */
 export function validateSurfacePath(value: unknown): SurfacePathData {
-  requireValue(record(value) && (value.kind === 'region' || value.kind === 'uv' || value.kind === 'projection'), '区域类型');
+  requireValue(record(value) && (value.kind === 'region' || value.kind === 'uv' || value.kind === 'projection' || value.kind === 'manual'), '区域类型');
   revision(value.revision); identifier(value.surfaceId); revision(value.surfaceRevision);
   requireValue(Array.isArray(value.points) && value.points.length <= (value.kind === 'region' ? SURFACE_PATH_LIMITS.regionPoints : SURFACE_PATH_LIMITS.uvPoints), '表面点数量');
   const ids = new Set<string>();
@@ -105,6 +105,10 @@ export function validateSurfacePath(value: unknown): SurfacePathData {
   requireValue(points.length > 0 && controls.length === 0, '加工路径必须包含目标且不能包含区域控制点');
   if (value.resolvedRevision !== undefined) { revision(value.resolvedRevision); requireValue(value.resolvedRevision === value.revision && value.invalidated !== true, '已求解修订'); }
   const solved = { ...(value.resolvedRevision !== undefined ? { resolvedRevision: value.resolvedRevision } : {}), ...(value.invalidated ? { invalidated: true as const } : {}) };
+  if (value.kind === 'manual') {
+    requireValue(value.source === undefined && value.settings === undefined, '手动路径不能包含区域来源或自动生成设置');
+    return Object.freeze({ ...base, ...solved });
+  }
   if (value.kind === 'projection') {
     requireValue(value.source === undefined, '矩形投影路径直接关联工件，不能引用区域Path');
     return Object.freeze({ ...base, settings: validateSurfaceProjectionPathSettings(value.settings), ...solved });
