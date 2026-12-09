@@ -24,7 +24,7 @@ impl PreparedGrindingCollision {
             if mesh.id.trim().is_empty() || mesh.id.len() > 128 || !ids.insert(&mesh.id) {
                 return Err("碰撞模型标识无效或重复。".into());
             }
-            prepared.push(TriangleMesh::from_positions(&mesh.positions, cancel)?);
+            prepared.push(TriangleMesh::from_positions_cancellable(&mesh.positions, cancel)?);
         }
         Ok(Self { meshes: prepared })
     }

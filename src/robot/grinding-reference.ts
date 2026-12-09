@@ -122,10 +122,10 @@ class Context {
     }
     const offset = this.request.toolPose.position, radius = Math.max(this.request.toolRadiusMm, 1e-6);
     boxes.push(transformedBox(multiplyMatrices(this.base, this.flange(q)), offset.map(v => v / 2) as Vec3, offset.map(v => Math.abs(v) / 2 + radius) as Vec3));
-    return this.request.checkRobot === false ? boxes.slice(-1) : boxes;
+    return boxes;
   }
   clear(boxes: LinkBoundingBox[], padding: number): boolean {
-    return this.collision.clear(boxes,padding) && boxes.every(box => !this.request.zones.some(zone => zone.enabled && intersectsDangerZone({ ...box, halfSizeMm: box.halfSizeMm.map(value => value + padding) as Vec3 }, zone)));
+    return this.collision.clear(this.request.checkRobot === false ? boxes.slice(-1) : boxes,padding) && boxes.every(box => !this.request.zones.some(zone => zone.enabled && intersectsDangerZone({ ...box, halfSizeMm: box.halfSizeMm.map(value => value + padding) as Vec3 }, zone)));
   }
   certify(a: JointAngles, b: JointAngles, depth = 0, expected: [Quaternion, Quaternion] | null = null) {
     this.check();

@@ -18,17 +18,21 @@ export interface CollisionMesh {
   readonly bvh: MeshBVH;
   /** Exact shared vertices, every edge used twice in opposite directions, no degenerate facets. */
   readonly closed: boolean;
+  /** One actual vertex per connected component, for complete mesh containment checks. */
+  readonly componentPoints: readonly Vector3[];
 }
 export interface CollisionMeshModel { readonly modelId: RobotId; readonly links: readonly CollisionMesh[] }
 
 /** No welding or hole repair: these checks describe the supplied triangles as they are. */
-function hasClosedOrientedTopology(geometry: BufferGeometry, maximumTriangles = MAX_TRIANGLES): boolean {
+function meshTopology(geometry: BufferGeometry, imported = false): { closed: boolean; componentPoints: Vector3[] } {
   const position = geometry.getAttribute('position');
   const indices = geometry.index;
   const count = indices?.count ?? position?.count ?? 0;
-  if (!position || position.itemSize !== 3 || count === 0 || count % 3 !== 0 || count / 3 > maximumTriangles) throw new Error('机器人三角网格数量或顶点格式无效');
+  if (!position || position.itemSize !== 3 || count === 0 || count % 3 !== 0 || !imported && count / 3 > MAX_TRIANGLES) throw new Error('机器人三角网格数量或顶点格式无效');
   const vertices = new Map<string, number>();
   const edges = new Map<string, { count: number; balance: number }>();
+  const parents: number[] = [], positions: Vector3[] = [];
+  const root = (id: number): number => { while (parents[id] !== id) { parents[id] = parents[parents[id]]; id = parents[id]; } return id; };
   const triangle = new Triangle(), edge1 = new Vector3(), edge2 = new Vector3();
   const ids = [0, 0, 0], points = [triangle.a, triangle.b, triangle.c];
   let closed = true;
@@ -41,40 +45,42 @@ function hasClosedOrientedTopology(geometry: BufferGeometry, maximumTriangles = 
       // JavaScript serializes both signs of zero to "0"; Float32 coordinates retain exact values.
       const key = `${point.x},${point.y},${point.z}`;
       let id = vertices.get(key);
-      if (id === undefined) { id = vertices.size; vertices.set(key, id); }
+      if (id === undefined) { id = vertices.size; vertices.set(key, id); parents.push(id); positions.push(point.clone()); }
       ids[vertex] = id;
     }
+    parents[root(ids[1])] = root(ids[0]); parents[root(ids[2])] = root(ids[0]);
     const area = edge1.subVectors(triangle.b, triangle.a).cross(edge2.subVectors(triangle.c, triangle.a)).length();
     if (area <= 1e-12) { closed = false; continue; }
     for (let edge = 0; edge < 3; edge++) {
       const a = ids[edge], b = ids[(edge + 1) % 3];
-      const key = `${Math.min(a, b)},${Math.max(a, b)}`;
+      const key = `${Math.min(a, b)}:${Math.max(a, b)}`;
       const previous = edges.get(key);
       if (previous) { previous.count++; previous.balance += a < b ? 1 : -1; }
       else edges.set(key, { count: 1, balance: a < b ? 1 : -1 });
     }
   }
-  for (const edge of edges.values()) if (edge.count !== 2 || edge.balance !== 0) return false;
-  return closed;
+  for (const edge of edges.values()) if (edge.count !== 2 || edge.balance !== 0) { closed = false; break; }
+  const components = new Map<number, Vector3>();
+  positions.forEach((point, id) => { const owner = root(id); if (!components.has(owner)) components.set(owner, point); });
+  return { closed, componentPoints: [...components.values()] };
 }
 
 /** Millimetre geometry. `closed=false` can require uncertainty; true never bypasses topology checks. */
-export function buildCollisionMesh(geometry: BufferGeometry, closed?: boolean): CollisionMesh {
-  return buildMesh(geometry, closed, MAX_TRIANGLES);
-}
-
-/** Imported models have no triangle-count cap. Topology remains independently checked. */
-export function buildImportedCollisionMesh(geometry: BufferGeometry): CollisionMesh {
-  return buildMesh(geometry, undefined, Infinity);
-}
-function buildMesh(geometry: BufferGeometry, closed: boolean | undefined, maximumTriangles: number): CollisionMesh {
+function buildMesh(geometry: BufferGeometry, closed?: boolean, imported = false): CollisionMesh {
   const copy = geometry.clone();
   copy.clearGroups();
   copy.setDrawRange(0, Infinity);
-  const verifiedClosed = hasClosedOrientedTopology(copy, maximumTriangles);
-  copy.computeBoundingBox();
-  return { geometry: copy, closed: verifiedClosed && closed !== false, bvh: new MeshBVH(copy, { strategy: SAH, targetLeafSize: 8 }) };
+  try {
+    const topology = meshTopology(copy, imported);
+    copy.computeBoundingBox();
+    return { geometry: copy, closed: topology.closed && closed !== false, componentPoints: topology.componentPoints, bvh: new MeshBVH(copy, { strategy: SAH, targetLeafSize: 8 }) };
+  } catch (error) { copy.dispose(); throw error; }
 }
+
+/** Robot assets have their existing verified triangle guard. */
+export function buildCollisionMesh(geometry: BufferGeometry, closed?: boolean): CollisionMesh { return buildMesh(geometry, closed); }
+/** User meshes have no count cap; exact shared topology uses collision-free string edge keys. */
+export function buildImportedCollisionMesh(geometry: BufferGeometry): CollisionMesh { return buildMesh(geometry, undefined, true); }
 
 /** Trusted-byte factory for tests and the verified bundled-file loader; files are base, link1…6. */
 export function buildCollisionMeshModel(modelId: RobotId, files: ArrayBuffer[]): CollisionMeshModel {
@@ -91,6 +97,12 @@ export function buildCollisionMeshModel(modelId: RobotId, files: ArrayBuffer[]):
 }
 
 const cachedModels = new Map<RobotId, Promise<CollisionMeshModel>>();
+/** Source modules live in src/robot; production chunks/workers live in assets.
+ * Resolve from this module rather than the worker's current directory so the
+ * same public model files work at both the site root and a nested deployment. */
+export function collisionModelAssetUrl(modelId: RobotId, name: string, moduleUrl = import.meta.url, built = import.meta.env.PROD): string {
+  return new URL(`models/${modelId}/${name}.stl`, new URL(built ? '../' : '../../', moduleUrl)).href;
+}
 /** A persistent browser worker reuses these verified assets and BVHs across successful checks. */
 export function loadCollisionModel(modelId: RobotId): Promise<CollisionMeshModel> {
   let promise = cachedModels.get(modelId);
@@ -102,7 +114,7 @@ export function loadCollisionModel(modelId: RobotId): Promise<CollisionMeshModel
         const logicalPath = `public/models/${modelId}/${name}.stl`;
         const pinned = source.files.find(file => file.modelId === modelId && file.localPath === logicalPath);
         if (!pinned) throw new Error('该机器人尚无经过核对的三角网格');
-        const response = await fetch(`${import.meta.env.BASE_URL}models/${modelId}/${name}.stl`);
+        const response = await fetch(collisionModelAssetUrl(modelId, name));
         if (!response.ok) throw new Error(`机器人网格读取失败：${name}`);
         if (!response.body) throw new Error(`机器人网格未返回文件：${name}`);
         const reader = response.body.getReader(), data = new Uint8Array(pinned.bytes);

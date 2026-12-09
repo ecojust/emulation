@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { pathCollisionMeshes, validatePathCollisionSelection } from '../src/workspace/path-collision';
 import { appendManualSurfacePoints, appendSurfacePathPoints, applyAutoAdjustedPath, assertSurfacePathProgram, captureProgramPointToPath,
   createProgramPath, createRobotProgram, createSurfaceProjectionPath, createSurfaceUvPath, getProgramPathPoints,
-  invalidateSurfacePaths, setSurfacePathControl, type ProgramSnapshot, type RobotProgram } from '../src/workspace/program';
+  invalidateSurfacePaths, replaceProgramPathPoints, setPathCollision, setSurfacePathControl, type ProgramSnapshot, type RobotProgram } from '../src/workspace/program';
 import { composePose, createFrameGraph } from '../src/workspace/frame-graph';
 import { createSimulationProject, validateSimulationProject } from '../src/projects/schema';
 import type { SceneSurface } from '../src/surface/types';
@@ -10,7 +10,7 @@ import type { SurfacePathSample } from '../src/workspace/surface-path';
 
 const modelId = 'irb1100-4-0.58';
 const selection = { robot: true, surfaceIds: ['mesh'] };
-const planning = { kind: 'grinding' as const, clearanceMm: 0, collision: selection, autoAdjust: true };
+const planning = { kind: 'grinding' as const, clearanceMm: 0, autoAdjust: true };
 const sample = (x = 10, y = 10): SurfacePathSample => ({ pose: { position: [x, y, 0], orientation: [1, 0, 0, 0] },
   pick: { surfaceId: 'mesh', surfaceRevision: 2, triangleIndex: 0, barycentric: [1 - (x + y) / 100, x / 100, y / 100], position: [x, y, 0], normal: [0, 0, 1] } });
 const snapshot = (s = sample()): ProgramSnapshot => ({ pose: structuredClone(s.pose), joints: [0, 20, -30, 0, 40, 0], configuration: [0, 0, 0, 0], speedMmPerSecond: 100 });
@@ -54,28 +54,41 @@ describe('Path collision element selection', () => {
     expect(() => validatePathCollisionSelection({ robot: 'yes', surfaceIds: [] })).toThrow();
   });
   it('persists selection and protects stored nested settings against caller mutation', () => {
-    const mutable = structuredClone(planning), before = ordinary();
-    const result = applyAutoAdjustedPath(before, 'path', [rolled(sample(10)), rolled(sample(20))], mutable);
-    mutable.collision.surfaceIds.push('other'); mutable.collision.robot = false;
+    const mutable = structuredClone(selection), before = ordinary();
+    const result = applyAutoAdjustedPath(before, 'path', [rolled(sample(10)), rolled(sample(20))], planning, mutable);
+    mutable.surfaceIds.push('other'); mutable.robot = false;
     expect(result.program.paths[0].planning).toEqual(planning);
-    expect(Object.isFrozen(result.program.paths[0].planning!.collision!.surfaceIds)).toBe(true);
+    expect(result.program.paths[0].collision).toEqual(selection);
+    expect(Object.isFrozen(result.program.paths[0].collision!.surfaceIds)).toBe(true);
     expect(result.value.map(p => [p.id, p.pointName])).toEqual(before.points.map(p => [p.id, p.pointName]));
     const project = createSimulationProject('Collision settings', modelId);
     project.scene.models[modelId] = { program: result.program, graph: createFrameGraph(modelId), robotPresent: true, joints: [0, 20, -30, 0, 40, 0] };
     const saved = validateSimulationProject(JSON.parse(JSON.stringify(project)));
     expect(saved.scene.models[modelId].program.paths[0].planning).toEqual(planning);
-    const invalid = JSON.parse(JSON.stringify(project)); invalid.scene.models[modelId].program.paths[0].planning.collision.robot = 1;
+    expect(saved.scene.models[modelId].program.paths[0].planning).not.toHaveProperty('collision');
+    expect(saved.scene.models[modelId].program.paths[0].collision).toEqual(selection);
+    const invalid = JSON.parse(JSON.stringify(project)); invalid.scene.models[modelId].program.paths[0].collision.robot = 1;
     expect(() => validateSimulationProject(invalid)).toThrow('碰撞');
+  });
+  it('preserves inspector selection when omitted and applies explicit replacement atomically', () => {
+    const before = setPathCollision(ordinary(), 'path', selection), values = [rolled(sample(10)), rolled(sample(20))];
+    expect(applyAutoAdjustedPath(before, 'path', values, planning).program.paths[0].collision).toEqual(selection);
+    const replacement = { robot: false, surfaceIds: ['other'] };
+    const result = replaceProgramPathPoints(before, 'path', values, planning, replacement).program;
+    expect(result.paths[0].collision).toEqual(replacement); expect(before.paths[0].collision).toEqual(selection);
+    expect(() => applyAutoAdjustedPath(before, 'path', values, planning, { robot: true, surfaceIds: ['duplicate', 'duplicate'] })).toThrow();
+    expect(before.paths[0].collision).toEqual(selection);
   });
 });
 
 describe('atomic Path robtarget adjustment', () => {
   it.each(['manual', 'uv', 'projection'] as const)('updates %s Z rolls and joints while retaining every anchor and source', kind => {
     const { program, id } = surfaceProgram(kind), path = program.paths.find(p => p.id === id)!, before = JSON.stringify(program);
-    const result = applyAutoAdjustedPath(program, id, path.surface!.points.map(rolled), planning);
+    const result = applyAutoAdjustedPath(program, id, path.surface!.points.map(rolled), planning, selection);
     const next = result.program.paths.find(p => p.id === id)!;
     expect(JSON.stringify(program)).toBe(before);
     expect(next.surface!.points.map(p => [p.id, p.name, p.pick, p.pose.position])).toEqual(path.surface!.points.map(p => [p.id, p.name, p.pick, p.pose.position]));
+    expect(next.collision).toEqual(selection); expect(next.planning).toEqual(planning);
     expect(next.surface!.source).toEqual(path.surface!.source); expect(next.surface!.settings).toEqual(path.surface!.settings);
     expect(next.surface!.revision).toBe(path.surface!.revision + 1); expect(next.surface!.resolvedRevision).toBe(next.surface!.revision);
     expect(getProgramPathPoints(result.program, id).map(p => p.pose)).toEqual(next.surface!.points.map(p => p.pose));

@@ -79,6 +79,11 @@ export default function PathPlanningDialog({ pathName, modelName, initialTargets
     if (previousContext.current !== contextKey) setMessage('场景或路径已改变，请重新生成路径。');
     previousContext.current = contextKey;
   }, [contextKey]);
+  const savedCollisionKey = JSON.stringify(initialCollision);
+  useEffect(() => {
+    invalidate();
+    setCollision(initialCollision ?? { robot: true, surfaceIds: [] });
+  }, [savedCollisionKey]);
   async function generate(autoAdjust = false) {
     invalidate();
     let operation: AbortController | null = null;
@@ -122,10 +127,10 @@ export default function PathPlanningDialog({ pathName, modelName, initialTargets
       <p className="field-hint">每行：X Y Z qw qx qy qz，支持空格或逗号分隔。每个目标点的位置与姿态都是规划约束；不同目标点可以使用不同姿态。</p>
       <p className="field-hint">规划会结合当前机器人、工具和禁入区，选择衔接连续的逆解；ABB 同时记录对应 robconf。无法找到连续且安全的路径时，保留原路径并报告原因。</p>
       <fieldset><legend>碰撞检测元素</legend>
-        <label><input type="checkbox" aria-label="检查机器人包络" checked={collision.robot} onChange={event => { invalidate(); setCollision({ ...collision, robot: event.target.checked }); }}/>机器人包络（工具始终检查）</label>
+        <label><input type="checkbox" aria-label="检查机器人包络" checked={collision.robot} onChange={event => { invalidate(); setCollision({ ...collision, robot: event.target.checked }); }}/>机器人与所选模型（工具始终检查）</label>
         {surfaceOptions.map(surface => <label key={surface.id} style={{ display: 'block' }}><input type="checkbox" aria-label={`碰撞模型 ${surface.name}`} checked={collision.surfaceIds.includes(surface.id)} onChange={event => { invalidate(); setCollision({ ...collision, surfaceIds: event.target.checked ? [...collision.surfaceIds, surface.id] : collision.surfaceIds.filter(id => id !== surface.id) }); }}/>{surface.name}</label>)}
         {collision.surfaceIds.filter(id => !surfaceOptions.some(surface => surface.id === id)).map(id => <label key={id} style={{ display: 'block' }}><input type="checkbox" checked onChange={() => { invalidate(); setCollision({ ...collision, surfaceIds: collision.surfaceIds.filter(value => value !== id) }); }}/>模型已删除（取消勾选后重新规划）</label>)}
-        <p className="field-hint">按机器人／工具保守包络与所选模型三角面检查整段运动；不包含机器人自碰撞。与加工面接触也会计为碰撞，请按用途选择障碍模型。</p>
+        <p className="field-hint">与 Path 属性共用碰撞对象设置，成功应用后保存。按机器人／工具保守包络与所选模型三角面检查整段运动；禁入区始终检查完整机器人。不包含机器人自碰撞。与加工面接触也会计为碰撞，请按用途选择障碍模型。</p>
       </fieldset>
       <p className="field-hint">ABB 一键自动规划允许绕各点局部 Z 轴旋转，保留位置与 Z 方向，并统一搜索整条 Path 的连续 robconf（允许正常象限变化）。从选定首点开始检查；当前机器人到首点的接近运动在运行时另行验证。失败或取消不修改原路径。</p>
       <div className="planning-options"><label>打磨速度 <small>mm/s</small><input type="number" min="1" max="2000" aria-label="打磨速度" value={speed} onChange={event => { invalidate(); setSpeed(event.target.value); }}/></label><label>最小安全间距 <small>mm</small><input type="number" min="0" max="1000" step="any" aria-label="最小安全间距" value={clearance} onChange={event => { invalidate(); setClearance(event.target.value); }}/></label></div>

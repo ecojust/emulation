@@ -166,7 +166,7 @@ struct CachedGeometry {
 
 static GEOMETRY: OnceLock<Result<BTreeMap<String, CachedGeometry>, String>> = OnceLock::new();
 
-fn rigid_inverse(matrix: &Mat4) -> Mat4 {
+pub(crate) fn rigid_inverse(matrix: &Mat4) -> Mat4 {
     let mut inverse = IDENTITY;
     for row in 0..3 {
         for col in 0..3 {
@@ -258,6 +258,15 @@ fn link_transforms(model: &CachedGeometry, joints: &JointAngles) -> Result<[Mat4
     Ok(std::array::from_fn(|index| {
         multiply_matrices(&fk.frames[index], &model.zero_inverse[index])
     }))
+}
+
+/// Exact transforms used by both rendering and imported-model path collision.
+pub(crate) fn collision_link_transforms(model_id: &str, joints: &JointAngles) -> Result<[Mat4; 7], String> {
+    let model = geometry(model_id)?;
+    if !joints_within_limits(&model.model, joints) {
+        return Err("关节角无效或超出关节范围，无法检查干涉。".into());
+    }
+    link_transforms(model, joints)
 }
 
 fn boxes_for_transforms(model: &CachedGeometry, transforms: &[Mat4; 7]) -> [OrientedBox; 7] {

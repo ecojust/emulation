@@ -5,7 +5,7 @@ import { getRobotModel } from '../../src/robot/model';
 import type { Pose } from '../../src/robot/types';
 import { openDefaultProject, waitForProjectScene } from './project-helpers';
 import { captureCurrent, observeBrowser, openPathMenu, openScene, pathPoints, runPathFromMenu, selectRobotObject } from './workspace-helpers';
-import { generateSource } from './programming-helpers';
+import { codeWorkspace, readSource } from './programming-helpers';
 
 test.setTimeout(180_000);
 const planner = (page: Page) => page.getByRole('dialog', { name: '打磨路径规划', exact: true });
@@ -39,6 +39,7 @@ test('bundled auto planner applies a saved robtarget and rejects a selected TCP 
   await importPlane(page, 'distant-production-model', { position: [5000, 0, 0], orientation: [1, 0, 0, 0] });
   await openPlanner(page, point.pathId);
   await planner(page).getByRole('checkbox', { name: /^碰撞模型 distant-production-model/ }).check();
+  await page.screenshot({ path: '/tmp/emulation-auto-adjust-dialog.png' });
   await planner(page).getByRole('button', { name: '一键自动规划并应用', exact: true }).click();
   await expect(planner(page)).toHaveCount(0, { timeout: 60_000 });
   await expect(pathPoints(page, point.pathId)).toHaveCount(1);
@@ -51,7 +52,9 @@ test('bundled auto planner applies a saved robtarget and rejects a selected TCP 
   expect(JSON.parse(savedConfiguration!)).toHaveLength(4);
   await runPathFromMenu(page, point.pathId);
   await expect(page.locator('[data-run-phase]')).toHaveAttribute('data-run-phase', 'complete', { timeout: 30_000 });
-  const source = await generateSource(page, point.pathId);
+  await (await openPathMenu(page, point.pathId)).getByRole('menuitem', { name: '转换为程序', exact: true }).click();
+  await expect(codeWorkspace(page)).toBeVisible({ timeout: 30_000 });
+  const source = await readSource(page);
   expect(source.match(/\bCONST robtarget\b/g)).toHaveLength(1);
   await openScene(page);
   await importPlane(page, 'blocking-production-model', originalPose);

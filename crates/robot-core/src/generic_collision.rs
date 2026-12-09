@@ -61,8 +61,8 @@ fn cancelled(cancel: &AtomicBool) -> Result<(), String> {
 }
 /// The caller supplies bytes from the verified catalog cache; no path comes from IPC.
 pub struct GenericCollisionModel {
-    descriptor: &'static GenericCollisionDescriptor,
-    meshes: Vec<TriangleMesh>,
+    pub(crate) descriptor: &'static GenericCollisionDescriptor,
+    pub(crate) meshes: Vec<TriangleMesh>,
 }
 impl GenericCollisionModel {
     pub fn load<F: FnMut(&MeshSource) -> Result<Vec<u8>, String>>(

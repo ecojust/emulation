@@ -69,7 +69,7 @@ function inverseRigid(frame: Mat4): Mat4 {
 }
 
 const zeroInverse = new Map<RobotId, Mat4[]>();
-function linkTransforms(modelId: RobotId, joints: JointAngles, basePose?: Pose): Mat4[] {
+export function linkTransforms(modelId: RobotId, joints: JointAngles, basePose?: Pose): Mat4[] {
   const model = getRobotModel(modelId);
   const fk = forwardKinematics(model, joints);
   let inverse = zeroInverse.get(modelId);

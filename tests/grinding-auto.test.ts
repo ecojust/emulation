@@ -57,3 +57,9 @@ it.each([['reference',planGrindingReference],['native',native]] as const)('%s se
   validateGrindingResult(result,input);expect(result.waypoints[0].configuration![3]).not.toBe(0);
   expect(result.waypoints.every(point=>point.configuration![3]===result.waypoints[0].configuration![3])).toBe(true);
 },60000);
+
+it.each([['reference',planGrindingReference],['native',native]] as const)('%s keeps robot exclusion-zone checks when imported-model robot participation is disabled',(_,plan)=>{
+  const input=request();input.autoAdjust=false;input.startJoints=[0,20,-30,0,40,0];input.checkRobot=false;
+  input.zones=[{id:'base-zone',enabled:true,centerMm:[0,0,0],sizeMm:[100,100,100]}];
+  expect(plan(input)).toMatchObject({status:'failure',code:'collision'});
+});

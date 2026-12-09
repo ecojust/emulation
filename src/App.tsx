@@ -19,6 +19,9 @@ import SceneFrameInspector, { AttachmentSelector, PoseEditor, PoseReadout } from
 import ToolInspector from './workspace/ToolInspector';
 import PathPlanningDialog, { type PathPlanningInput } from './workspace/PathPlanningDialog';
 import { pathCollisionMeshes } from './workspace/path-collision';
+import PathCollisionInspector from './workspace/PathCollisionInspector';
+import { getPathCollisionSettings, type PathCollisionSettings } from './workspace/path-collision-settings';
+import { pathCollisionSelectionReason, verifyPathRunCollisions } from './workspace/path-run-collision';
 import { useFrameGraph } from './workspace/useFrameGraph';
 import { activeToolTcpPose, baseFlangeToWorldTcp, worldTcpToBaseFlange, robotBaseWorldPose, referenceWorldPose, pathAttachment, pathWorldPose, pathPointToWorld, worldPointToPath, toolWorldPose, toolTcpWorldPose, composePose, relativePose, identityPose, type FrameObjectRef, type FrameParent } from './workspace/frame-graph';
 import { planGrindingPath } from './robot/grinding';
@@ -255,6 +258,9 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
   const collisionById = useMemo(() => new Map(collisionView.items.map(item => [item.id, item])), [collisionView.items]);
   const planningContextKey = JSON.stringify([activeModelId, robotPresent, graph.revision, program.revision, zones, displayJoints, speed, surfaces.map(surface => [surface.id, surface.revision, surface.visible])]);
   const sceneContextRef = useRef(planningContextKey); sceneContextRef.current = planningContextKey;
+  // Playback changes robot joints itself; all other run inputs must stay fixed.
+  const runContextKey = JSON.stringify([activeModelId, robotPresent, graph.revision, program.revision, zones, speed, loop, surfaces.map(surface => [surface.id, surface.revision])]);
+  const runContextRef = useRef(runContextKey); runContextRef.current = runContextKey;
   const sourceTargetContextKey = JSON.stringify([planningContextKey, documents.project.sourceRevision, documents.project.dialectId, documents.project.activeFileId, activeView]);
   const sourceTargetContext = useRef(sourceTargetContextKey); sourceTargetContext.current = sourceTargetContextKey;
   const sourceReferenceOptions = useMemo(() => [
@@ -677,7 +683,8 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
       if (reason) throw new Error(reason);
       const targets = data.points.map(point => pathPointToWorld(graph, pathId, point.pose));
       const result = await planGrindingPath(makeGrindingRequest({ targets, startJoints: [...displayJoints], orientation: null,
-        allowDetours: false, clearanceMm: 0, speedMmPerSecond: speed }), controller.signal);
+        allowDetours: false, clearanceMm: path.planning?.clearanceMm ?? 0, speedMmPerSecond: speed,
+        checkRobot: getPathCollisionSettings(path).robot, collisionMeshes: pathCollisionMeshes(getPathCollisionSettings(path), surfacesRef.current) }), controller.signal);
       if (controller.signal.aborted || !alive.current || context !== sceneContextRef.current) throw new Error('场景或路径已改变，本次求解已取消。');
       if (result.status !== 'success') throw new Error(result.message);
       if (result.waypoints.length !== targets.length || result.waypoints.some((point, index) => point.targetIndex !== index
@@ -932,14 +939,14 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
     if (path.surface) { const reason = surfacePathGeometryReason(path, graph, surfaces); if (reason) throw new Error(reason); }
     const snapshots = result.waypoints.map(point => ({ pose: worldPointToPath(graph, planningPathId, point.pose), joints: point.joints,
       configuration: point.configuration, speedMmPerSecond: input.speedMmPerSecond, motionRole: path.surface ? 'process' as const : point.kind }));
-    const settings = { kind: 'grinding' as const, clearanceMm: input.clearanceMm, collision: input.collision, autoAdjust: input.autoAdjust };
+    const settings = { kind: 'grinding' as const, clearanceMm: input.clearanceMm, autoAdjust: input.autoAdjust };
     const originals = program.pointsForPath(planningPathId);
     const sameTargets = originals.length === input.targets.length && originals.every((point, index) => {
       const pose = pathPointToWorld(graph, planningPathId, point.pose), target = input.targets[index];
       return pose.position.every((value, axis) => Math.abs(value - target.position[axis]) < 1e-6) && quaternionDistanceDeg(pose.orientation, target.orientation) < 1e-4;
     });
-    if (path.surface || input.autoAdjust && sameTargets) program.applyAutoAdjustedPath(planningPathId, snapshots, settings);
-    else program.replacePathPoints(planningPathId, snapshots, settings);
+    if (path.surface || input.autoAdjust && sameTargets) program.applyAutoAdjustedPath(planningPathId, snapshots, settings, input.collision);
+    else program.replacePathPoints(planningPathId, snapshots, settings, input.collision);
     workspace.selectObject({ kind: 'path', id: planningPathId }); setPlanningPreview(null);
     setMessage(input.autoAdjust ? '已一键更新整条 Path 的姿态和连续 robconf。运行时将重新检查当前姿态到首点及全部路径段。' : '已应用连续路径。运行时将按当前场景及所选碰撞模型重新验证整条运动。');
   }
@@ -949,7 +956,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
       const result = await planGrindingPath(makeGrindingRequest({ startJoints: start, targets: [point.pose],
         orientation: null, allowDetours: false,
         clearanceMm: path?.planning?.clearanceMm ?? 0, speedMmPerSecond: point.speedMmPerSecond,
-        checkRobot: path?.planning?.collision?.robot ?? true, collisionMeshes: pathCollisionMeshes(path?.planning?.collision ?? { robot: true, surfaceIds: [] }, surfaces) }), signal);
+        checkRobot: path ? getPathCollisionSettings(path).robot : true, collisionMeshes: pathCollisionMeshes(path?.planning ? getPathCollisionSettings(path) : { robot: true, surfaceIds: [] }, surfaces) }), signal);
       if (result.status !== 'success') throw new Error(result.message);
       const target = result.waypoints.at(-1)!;
       if (path?.planning?.autoAdjust && (target.joints.some((value, axis) => Math.abs(value - point.joints[axis]) > .001)
@@ -977,8 +984,14 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
     if (report && active) setExecution(value => ({ ...value, phase: 'idle', message: '已停止，机器人保留当前显示姿态。' }));
     else if (!report) setExecution({ phase: 'idle', message: '', pointId: null, line: 0, cycle: 0 });
   }
+  function editPathCollision(pathId: string, value: PathCollisionSettings) {
+    if (executionRun.current || executing || sourceBusy || remoteControl || homeOperation.current || closeAttempt.current.busy) return;
+    try { program.setPathCollision(pathId, value); setExecution({ phase: 'idle', message: '', pointId: null, line: 0, cycle: 0 }); }
+    catch (error) { setMessage(error instanceof Error ? error.message : '碰撞检测对象更新失败。'); }
+  }
   function pathRunDisabledReason(pathId: string): string | null {
-    return surfaceMotionReason(pathId) || captureDisabledReason || (sourceBusy || closeState !== null ? '请等待当前操作完成。' : null)
+    const path = program.paths.find(item => item.id === pathId);
+    return (path ? pathCollisionSelectionReason(path, surfaces) : null) || surfaceMotionReason(pathId) || captureDisabledReason || (sourceBusy || closeState !== null ? '请等待当前操作完成。' : null)
       || (!program.paths.find(path => path.id === pathId)?.pointIds.length ? '请先向此 Path 添加目标点。' : null);
   }
   async function runPath(pathId: string) {
@@ -986,6 +999,10 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
     if (!path || pathRunDisabledReason(pathId) || executionRun.current || closeAttempt.current.busy) return;
     const points = program.pointsForPath(path.id).map(point => ({ ...point, pose: pathPointToWorld(graph, path.id, point.pose) }));
     const start = [...displayJoints] as JointAngles;
+    const context = runContextRef.current, planningContext = sceneContextRef.current;
+    const collisionSelection = getPathCollisionSettings(path);
+    const checkingModels = collisionSelection.robot && collisionSelection.surfaceIds.length > 0;
+    const assertCurrent = () => { if (context !== runContextRef.current || planningContext !== sceneContextRef.current) throw new Error('场景或碰撞检测对象已改变，请重新运行。'); };
     clearPreview(); stopJog(); cancelInspections(); setObjectMenu(null); setZoneDragging(false);
     workspace.selectObject({ kind: 'path', id: path.id }); workspace.setActiveView('scene');
     const active = { controller: new AbortController(), frame: 0 }; executionRun.current = active;
@@ -997,13 +1014,26 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
           if (executionRun.current === active) setExecution({ pathId: path.id, phase: 'planning', message: path.name + ' · 正在检查第 ' + status.lineNumber + ' 条指令' + (status.closing ? '（循环闭合）' : '') + '…', pointId: status.pointId, line: status.lineNumber, cycle: 0 });
         } });
       if (executionRun.current !== active || active.controller.signal.aborted) return;
+      assertCurrent();
+      await verifyPathRunCollisions({ path, plan, surfaces, modelId: activeModelId, basePose, signal: active.controller.signal,
+        onProgress: (checked, total) => {
+          assertCurrent();
+          if (executionRun.current === active) setExecution({ pathId: path.id, phase: 'planning', message: `正在检查所选对象碰撞 ${checked} / ${total}…`, pointId: null, line: 0, cycle: 0 });
+        } });
+      if (executionRun.current !== active || active.controller.signal.aborted) return;
+      assertCurrent();
       const started = performance.now();
       const tick = (now: number) => {
         if (executionRun.current !== active || active.controller.signal.aborted) return;
+        if (context !== runContextRef.current) {
+          active.controller.abort(); executionRun.current = null;
+          setExecution({ pathId: path.id, phase: 'error', message: '场景或碰撞检测对象已改变，运行已停止。', pointId: null, line: 0, cycle: 0 });
+          return;
+        }
         const frame = sampleProgramRun(plan, (now - started) / 1000);
         writeBodyPose(frame.joints);
         const point = program.points.find(item => item.id === frame.pointId);
-        setExecution({ pathId: path.id, phase: frame.finished ? 'complete' : 'running', message: frame.finished ? path.name + ' 仿真完成。' : path.name + ' · 正在执行第 ' + frame.lineNumber + ' 条 · ' + (point?.pointName ?? '') + (frame.cycle ? ' · 循环 ' + frame.cycle : ''), pointId: frame.pointId, line: frame.lineNumber, cycle: frame.cycle });
+        setExecution({ pathId: path.id, phase: frame.finished ? 'complete' : 'running', message: frame.finished ? path.name + (checkingModels ? ' 仿真完成，所选对象采样检查通过。' : ' 仿真完成。') : path.name + ' · 正在执行第 ' + frame.lineNumber + ' 条 · ' + (point?.pointName ?? '') + (frame.cycle ? ' · 循环 ' + frame.cycle : ''), pointId: frame.pointId, line: frame.lineNumber, cycle: frame.cycle });
         if (frame.finished) executionRun.current = null;
         else active.frame = requestAnimationFrame(tick);
       };
@@ -1250,6 +1280,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
             const point = program.points.find(item => item.id === id);
             return point && <li key={id}><button type="button" className="copy-button" onClick={() => chooseObject({ kind: 'target', id })}>{point.pointName}</button><span>{point.motionRole === 'transfer' ? '转移' : point.motionRole === 'process' ? '加工' : profile.linearInstruction} · {point.speedMmPerSecond} mm/s</span></li>;
           })}</ol>}
+          {selectedPath.surface?.kind !== 'region' && <PathCollisionInspector plannedEnvelopes={Boolean(selectedPath.planning)} value={getPathCollisionSettings(selectedPath)} surfaces={surfaces} disabled={executing || sourceBusy || remoteControl || homeBusy || closeState !== null} onChange={value => editPathCollision(selectedPath.id, value)}/>}
           {selectedPath.surface?.kind !== 'region' && <div className="path-run-controls"><button type="button" className="copy-button" disabled={Boolean(pathRunDisabledReason(selectedPath.id))} title={pathRunDisabledReason(selectedPath.id) ?? undefined} onClick={() => void runPath(selectedPath.id)}><Icon name="play" size={13}/>运行 Path</button><label><input type="checkbox" checked={loop} onChange={event => setLoop(event.target.checked)}/>循环运行</label></div>}
           <p className="field-hint">{selectedPath.surface ? (selectedPath.surface.kind !== 'region' ? '运行前重新检查每段运动；曲面上的相邻目标由直线连接，连接段可能偏离表面。' : '完成区域点选并标记4个角控制点后，生成新的UV加工路径。') : selectedPath.planning ? '规划路径保留各目标点的位置和姿态；运行前重新验证每段运动与禁入区，转移段不代表贴合工件加工。' : '只运行此路径，开始前逐段检查运动。虚线表示点顺序；使用路径规划可进行整段禁入区检查。'}</p>
           <button type="button" className="text-button" onClick={() => setRemoveObject({ kind: 'path', id: selectedPath.id, modelId: activeModelId })}>删除 Path</button>
@@ -1285,7 +1316,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
     {planningPathId && program.paths.some(path => path.id === planningPathId) && <PathPlanningDialog key={activeModelId + ':' + planningPathId}
       pathName={program.paths.find(path => path.id === planningPathId)!.name} modelName={activeName}
       initialTargets={(program.paths.find(path => path.id === planningPathId)?.surface?.points ?? program.pointsForPath(planningPathId)).map(point => pathPointToWorld(graph, planningPathId, point.pose))}
-      autoAdjustSupported={!genericModel} surfaceOptions={surfaces} initialCollision={program.paths.find(path => path.id === planningPathId)?.planning?.collision}
+      autoAdjustSupported={!genericModel} surfaceOptions={surfaces} initialCollision={getPathCollisionSettings(program.paths.find(path => path.id === planningPathId)!)}
       targetsReadOnly={Boolean(program.paths.find(path => path.id === planningPathId)?.surface)}
       contextKey={planningContextKey}
       onPlan={(input, signal) => {

@@ -591,3 +591,10 @@ fn auto_adjust_roll_rescues_fifteen_colliding_offset_tool_targets() {
     let branch=result.waypoints[0].configuration.unwrap()[3];
     assert!(result.waypoints.iter().all(|p|p.configuration.unwrap()[3]==branch));
 }
+
+#[test]
+fn disabling_imported_robot_collision_keeps_robot_exclusion_zone_checks() {
+    let mut r=request();r.check_robot=false;
+    r.zones=vec![CollisionZone {id:"base-zone".into(),enabled:true,center_mm:[0.;3],size_mm:[100.;3]}];
+    assert_eq!(failure(&r).code,"collision");
+}

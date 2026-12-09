@@ -31,7 +31,7 @@ export interface GrindingRequest extends GrindingInput {
   toolRadiusMm: number;
   startJoints: JointAngles;
   zones: CollisionZone[];
-  /** Tool envelope is always checked; robot body checks default to enabled. */
+  /** Imported mesh robot checks default on. Tool and exclusion-zone checks remain enabled. */
   checkRobot?: boolean;
   collisionMeshes?: { id: string; positions: number[] }[];
 }

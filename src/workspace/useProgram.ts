@@ -2,11 +2,12 @@ import { useRef, useState } from 'react';
 import { getProgramProfile } from './program-templates';
 import {
   captureProgramPointToPath, createProgramPath, createProgramPathFromSnapshots, createProgramStore, getProgramPathPoints, removeProgramPath,
-  removeProgramPoint, renameProgramPath, replaceRobotProgram, replaceProgramPathPoints, applyAutoAdjustedPath, updateProgramPoint,
+  removeProgramPoint, renameProgramPath, replaceRobotProgram, replaceProgramPathPoints, applyAutoAdjustedPath, updateProgramPoint, setPathCollision,
   appendSurfacePathPoints, appendManualSurfacePoints, setSurfacePathControl, removeSurfacePathPoint, clearSurfacePath, createSurfaceUvPath, createSurfaceProjectionPath, resolveSurfacePath, invalidateSurfacePaths, invalidateSurfaceSolutions,
   type CreateSurfaceUvOptions,
   type PathPlanningSettings, type ProgramPath, type ProgramPoint, type ProgramSnapshot, type RobotProgram, type ProgramStore,
 } from './program';
+import type { PathCollisionSettings } from './path-collision-settings';
 import type { SurfacePathPoint, SurfacePathSample, SurfaceProjectionPathSettings, SurfaceUvSettings } from './surface-path';
 
 const NO_POINTS: readonly ProgramPoint[] = Object.freeze([]);
@@ -48,15 +49,16 @@ export function useProgram(modelId: string | null, initialStore?: ProgramStore) 
       const changed = updateProgramPoint(active(), id, snapshot);
       commit(changed.program); return changed.value;
     },
-    replacePathPoints(pathId: string, snapshots: readonly ProgramSnapshot[], planning?: PathPlanningSettings): readonly ProgramPoint[] {
-      const changed = replaceProgramPathPoints(active(), pathId, snapshots, planning); commit(changed.program); return changed.value;
+    replacePathPoints(pathId: string, snapshots: readonly ProgramSnapshot[], planning?: PathPlanningSettings, collision?: PathCollisionSettings): readonly ProgramPoint[] {
+      const changed = replaceProgramPathPoints(active(), pathId, snapshots, planning, collision); commit(changed.program); return changed.value;
     },
-    applyAutoAdjustedPath(pathId: string, snapshots: readonly ProgramSnapshot[], planning: PathPlanningSettings): readonly ProgramPoint[] {
-      const changed = applyAutoAdjustedPath(active(), pathId, snapshots, planning); commit(changed.program); return changed.value;
+    applyAutoAdjustedPath(pathId: string, snapshots: readonly ProgramSnapshot[], planning: PathPlanningSettings, collision?: PathCollisionSettings): readonly ProgramPoint[] {
+      const changed = applyAutoAdjustedPath(active(), pathId, snapshots, planning, collision); commit(changed.program); return changed.value;
     },
     removePoint(id: string): void { commit(removeProgramPoint(active(), id)); },
     removePath(id: string): void { commit(removeProgramPath(active(), id)); },
     renamePath(id: string, name: string): void { commit(renameProgramPath(active(), id, name)); },
+    setPathCollision(pathId: string, settings: PathCollisionSettings): void { commit(setPathCollision(active(), pathId, settings)); },
     appendSurfacePoints(pathId: string, samples: readonly SurfacePathSample[], ids?: readonly string[]): readonly SurfacePathPoint[] {
       const changed = appendSurfacePathPoints(active(), pathId, samples, ids); commit(changed.program); return changed.value;
     },

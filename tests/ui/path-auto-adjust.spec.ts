@@ -3,9 +3,9 @@ import { Quaternion, Vector3 } from 'three';
 import { forwardKinematics } from '../../src/robot/kinematics';
 import { getRobotModel } from '../../src/robot/model';
 import type { JointAngles, Pose } from '../../src/robot/types';
-import { bodyCanvas, bodyJoints, bodyPose, captureCurrent, observeBrowser, openPathMenu, openWorkspace, pathPoints, runPathFromMenu } from './workspace-helpers';
+import { bodyCanvas, bodyJoints, bodyPose, captureCurrent, observeBrowser, openPathMenu, openWorkspace, pathPoints, runPathFromMenu, selectPath } from './workspace-helpers';
 import { waitForProjectScene } from './project-helpers';
-import { generateSource } from './programming-helpers';
+import { codeWorkspace, readSource } from './programming-helpers';
 
 test.setTimeout(180_000);
 const planner = (page: Page) => page.getByRole('dialog', { name: '打磨路径规划', exact: true });
@@ -48,13 +48,21 @@ test('one-click auto adjustment atomically applies targets with continuous robco
   const originalPose = await bodyPose(page), originalJoints = await bodyJoints(page);
   const point = await captureCurrent(page);
   await importPlane(page, 'far-obstacle', { position: [5000, 0, 0], orientation: [1, 0, 0, 0] });
+  await selectPath(page, point.pathId);
+  const collisionInspector = page.getByRole('group', { name: '碰撞检测对象', exact: true });
+  await collisionInspector.getByRole('checkbox', { name: '机器人', exact: true }).uncheck();
+  await collisionInspector.getByRole('checkbox', { name: /^检测模型 far-obstacle/ }).check();
   const next = [...originalJoints] as JointAngles; next[0] += 1; next[5] += 3;
   const targets = [originalPose, forwardKinematics(getRobotModel('irb1100-4-0.58'), next).pose];
   await openPlanner(page, point.pathId, targets);
+  await expect(planner(page).getByRole('checkbox', { name: '检查机器人包络', exact: true })).not.toBeChecked();
+  await expect(planner(page).getByRole('checkbox', { name: /^碰撞模型 far-obstacle/ })).toBeChecked();
   await planner(page).getByRole('checkbox', { name: '检查机器人包络', exact: true }).check();
-  await planner(page).getByRole('checkbox', { name: /^碰撞模型 far-obstacle/ }).check();
   await planner(page).getByRole('button', { name: '一键自动规划并应用', exact: true }).click();
   await expect(planner(page)).toHaveCount(0, { timeout: 90_000 });
+  await selectPath(page, point.pathId);
+  await expect(collisionInspector.getByRole('checkbox', { name: '机器人', exact: true })).toBeChecked();
+  await expect(collisionInspector.getByRole('checkbox', { name: /^检测模型 far-obstacle/ })).toBeChecked();
   await expect(pathPoints(page, point.pathId)).toHaveCount(2);
   await expect.poll(async () => (await renderedPoints(page, point.pathId)).length).toBe(2);
   const poses = await renderedPoints(page, point.pathId);
@@ -80,7 +88,11 @@ test('one-click auto adjustment atomically applies targets with continuous robco
   await planner(page).getByRole('button', { name: '关闭路径规划', exact: true }).click();
   await runPathFromMenu(page, point.pathId);
   await expect(page.locator('[data-run-phase]')).toHaveAttribute('data-run-phase', 'complete', { timeout: 30_000 });
-  const source = await generateSource(page, point.pathId);
+  await (await openPathMenu(page, point.pathId)).getByRole('menuitem', { name: '转换为程序', exact: true }).click();
+  // The first source editor load is lazy; the captured failure previously
+  // reached its loading placeholder before the shared helper's 5s deadline.
+  await expect(codeWorkspace(page)).toBeVisible({ timeout: 30_000 });
+  const source = await readSource(page);
   expect(source.match(/\bCONST robtarget\b/g)).toHaveLength(2);
   expect(errors).toEqual([]);
 });

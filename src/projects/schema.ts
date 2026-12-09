@@ -4,6 +4,7 @@ import { composePose, normalizePose, pathPointToWorld, pathWorldPose, referenceW
 import { getProgramProfile } from '../workspace/program-templates';
 import { assertSurfacePathProgram, normalizeSurfacePathReferences, validatePathPlanningSettings, type RobotProgram } from '../workspace/program';
 import { validateSurfacePath } from '../workspace/surface-path';
+import { validatePathCollisionSettings } from '../workspace/path-collision-settings';
 import type { SceneSurface } from '../surface/types';
 import { validateSceneSurfaces, validateSurfacePickReference } from '../surface/validation';
 import { createDefaultDangerZone, type DangerZoneDraft, type WorkspaceView } from '../workspace/useWorkspace';
@@ -87,6 +88,11 @@ function validateProgram(raw: unknown, id: string): RobotProgram {
   const result = structuredClone(raw) as unknown as RobotProgram;
   let totalPoints = result.points.length;
   for (const path of result.paths) {
+    if (path.planning !== undefined) (path as { planning?: typeof path.planning }).planning = validatePathPlanningSettings(path.planning);
+    if (path.collision !== undefined) {
+      const collision = validatePathCollisionSettings(path.collision);
+      (path as { collision?: typeof collision }).collision = collision;
+    }
     if (path.surface !== undefined) {
       const surface = validateSurfacePath(path.surface);
       (path as { surface?: typeof surface }).surface = surface; totalPoints += surface.points.length;

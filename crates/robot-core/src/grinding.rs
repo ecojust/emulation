@@ -556,7 +556,6 @@ impl<'a> Context<'a> {
             offset.map(|x| x / 2.),
             offset.map(|x| x.abs() / 2. + radius),
         )?);
-        if !self.request.check_robot { boxes = vec![boxes.last().unwrap().clone()]; }
         Ok(boxes)
     }
     fn clear<F: FnMut() -> bool>(&self, boxes: &[OrientedBox], padding: f64, cancel: &mut F) -> Checked<bool> {
@@ -575,7 +574,8 @@ impl<'a> Context<'a> {
                 }
             }
         }
-        self.collision.clear(boxes,padding,cancel).map_err(|m| fail(if m.contains("已取消") {"cancelled"} else {"invalid_input"}, &m))
+        let mesh_boxes = if self.request.check_robot { boxes } else { &boxes[boxes.len().saturating_sub(1)..] };
+        self.collision.clear(mesh_boxes,padding,cancel).map_err(|m| fail(if m.contains("已取消") {"cancelled"} else {"invalid_input"}, &m))
     }
     /// L*sum(|dq|)/2 bounds every point's displacement from the midpoint of a
     /// joint-linear interval. Inflating each OBB by this radius contains its
