@@ -81,7 +81,7 @@ function disposeTree(root: Object3D): void {
   root.traverse(object => { const mesh = object as Mesh; if (mesh.geometry) geometries.add(mesh.geometry); if (mesh.material) for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) materials.add(material); });
   geometries.forEach(geometry => geometry.dispose()); materials.forEach(material => material.dispose());
 }
-/** Generate smooth normals only across consistently wound shared edges below the crease angle. */
+/** Repair imported normals, smoothing only across consistently wound edges below the crease angle. */
 function completeNormals(positions: number[], supplied: (number[] | null)[], signal?: AbortSignal): number[] {
   const corners = positions.length / 3, faces = corners / 3, parent = new Uint32Array(corners), sums = new Float64Array(corners * 3);
   const faceNormals: number[][] = [], faceCross: number[][] = [];
@@ -100,6 +100,12 @@ function completeNormals(positions: number[], supplied: (number[] | null)[], sig
     const cross = b.sub(a).cross(c.sub(a)), length = cross.length();
     check(Number.isFinite(length) && length > SURFACE_LIMITS.minimumDoubleAreaMm2, '模型包含退化三角形，请修复模型后重试。');
     faceCross.push(cross.toArray()); faceNormals.push(cross.multiplyScalar(1 / length).toArray());
+    // Source shading normals may oppose the baked winding or lie along the face.
+    // Reconstruct those corners without changing geometry or triangle indices.
+    for (let i = 0; i < 3; i++) {
+      const corner = face * 3 + i, normal = supplied[corner];
+      if (normal && !(normal.reduce((sum, value, axis) => sum + value * faceNormals[face][axis], 0) > 1e-5)) supplied[corner] = null;
+    }
     for (let i = 0; i < 3; i++) {
       const a = face * 3 + i, b = face * 3 + (i + 1) % 3, va = ids[a], vb = ids[b], key = va < vb ? `${va}:${vb}` : `${vb}:${va}`;
       const list = edges.get(key) ?? []; list.push({ face, a, b }); edges.set(key, list);
@@ -114,7 +120,12 @@ function completeNormals(positions: number[], supplied: (number[] | null)[], sig
   const normals: number[] = [];
   for (let corner = 0; corner < corners; corner++) {
     const root = find(corner), vector = supplied[corner] ?? [sums[root * 3], sums[root * 3 + 1], sums[root * 3 + 2]], length = Math.hypot(...vector);
-    check(Number.isFinite(length) && length > 1e-10, '模型法向量退化，请检查面绕序。'); normals.push(...vector.map(value => value / length));
+    const face = Math.floor(corner / 3), cross = faceCross[face];
+    let normal = Number.isFinite(length) && length > 1e-10 ? vector.map(value => value / length) : faceNormals[face];
+    // A smooth fan can wrap far enough that its area-weighted sum opposes an
+    // individual face. Keep every completed corner consistent with its own face.
+    if (!(cross.reduce((sum, value, axis) => sum + value * normal[axis], 0) / Math.hypot(...cross) > 1e-5)) normal = faceNormals[face];
+    normals.push(...normal);
   }
   return normals;
 }
@@ -142,7 +153,7 @@ function bake(root: Object3D, scale: number, glb: boolean, preserveNormals: bool
         positions.push(p.x, p.y, p.z);
         if (normal) {
           const n = new Vector3().fromBufferAttribute(normal, i).applyMatrix3(normalMatrix), length = n.length();
-          check(Number.isFinite(length) && length > 1e-12, '模型包含无效法向量。'); supplied.push(n.multiplyScalar(1 / length).toArray());
+          supplied.push(Number.isFinite(length) && length > 1e-12 ? n.multiplyScalar(1 / length).toArray() : null);
         } else supplied.push(null);
       }
     }

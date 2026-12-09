@@ -57,6 +57,49 @@ describe('self-contained workpiece import', () => {
     closeArray(model.mesh.normals, [0, -.6, -.8, 0, -.6, -.8, 0, -.6, -.8]);
     expect(model.source.unit).toBe('m');
   });
+  it.each([
+    ['reversed', [0, 0, -1]],
+    ['tangent', [1, 0, 0]],
+    ['nearly tangent', [1, 0, 1e-7]],
+    ['zero', [0, 0, 0]],
+    ['nonfinite', [NaN, 0, 1]],
+  ] as const)('reconstructs %s source normals in OBJ and mirrored GLB without changing geometry', async (_name, normal) => {
+    const obj = triangle.replace('f 1 2 3', `vn ${normal.join(' ')}\nf 1//1 2//1 3//1`);
+    const model = await importSurface(file('normals.obj', obj));
+    expect(model.mesh.positions).toEqual([0, 0, 0, 10, 0, 0, 0, 10, 0]);
+    expect(model.mesh.normals).toEqual([0, 0, 1, 0, 0, 1, 0, 0, 1]);
+    const mirrored = await importSurface(file('normals.glb', glb({ scale: [-2, 3, 4], normals: [...normal, ...normal, ...normal] })));
+    closeArray(mirrored.mesh.positions, [10, -30, 20, 10, -30, 3020, -1990, -30, 20]);
+    closeArray(mirrored.mesh.normals, [0, -1, 0, 0, -1, 0, 0, -1, 0]);
+    for (const imported of [model, mirrored]) {
+      const restored = validateSceneSurface(JSON.parse(JSON.stringify(imported)));
+      expect(restored.mesh).toEqual(imported.mesh);
+      const pick = evaluateSurfaceAnchor(restored, { triangleIndex: 0, barycentric: [.2, .3, .5] });
+      expect(Math.hypot(...pick.normal)).toBeCloseTo(1, 10);
+    }
+  });
+  it('repairs only incompatible OBJ corner normals while preserving valid shading normals and face winding', async () => {
+    const obj = 'v 0 0 0\nv 10 0 0\nv 0 10 0\nv 10 10 0\n'
+      + 'vn 0 .6 .8\nvn 0 0 -1\nvn 1 0 0\nf 1//1 2//2 3//3\nf 2//2 3//2 4//2\n';
+    const model = await importSurface(file('mixed.obj', obj));
+    expect(model.mesh.positions).toEqual([0, 0, 0, 10, 0, 0, 0, 10, 0, 10, 0, 0, 0, 10, 0, 10, 10, 0]);
+    closeArray(model.mesh.normals.slice(0, 3), [0, .6, .8]);
+    closeArray(model.mesh.normals.slice(3, 9), [0, 0, 1, 0, 0, 1]);
+    closeArray(model.mesh.normals.slice(9), [0, 0, -1, 0, 0, -1, 0, 0, -1]);
+    expect(() => validateSceneSurface(model)).not.toThrow();
+  });
+  it('keeps generated STL smooth normals in each face hemisphere across a wide connected fan', async () => {
+    const rays = Array.from({ length: 10 }, (_, i) => [Math.cos(i * Math.PI / 6), Math.sin(i * Math.PI / 6), 10]);
+    const triangles = rays.slice(0, -1).map((ray, i) => [0, 0, 0, ...ray, ...rays[i + 1]]);
+    const model = await importSurface(file('fan.stl', stl(triangles)));
+    expect(model.mesh.positions).toEqual(triangles.flat().map(Math.fround));
+    expect(model.mesh.normals).toHaveLength(81);
+    expect(() => validateSceneSurface(model)).not.toThrow();
+    // Endpoint corner sums used to face against their own triangle. They now
+    // use that face's normal, while the interior still receives smoothing.
+    closeArray(model.mesh.normals.slice(0, 3), model.mesh.normals.slice(3, 6));
+    expect(Math.hypot(...model.mesh.normals.slice(27, 30).map((n, axis) => n - model.mesh.normals[30 + axis]))).toBeGreaterThan(.01);
+  });
   it('imports GLB hierarchies beyond the former node-count and depth limits', async () => {
     const bytes = glb({ json: doc => {
       const meshNode = doc.nodes[0];

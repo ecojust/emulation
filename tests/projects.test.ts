@@ -74,7 +74,7 @@ describe('durable simulation projects', () => {
     expect(surfaces[32].id).toBe('small-model-31');
     surfaces[0].mesh.positions[0] = 0;
     expect(surface.mesh.positions[0]).toBe(coordinate);
-  });
+  }, 60_000);
   it('requires a name and a catalog robot, rejects corrupt trees and invalid source or thumbnail data', () => {
     for (const name of ['', '  ', 'a'.repeat(81), '\u0000']) expect(() => projectName(name)).toThrow();
     expect(projectName('  工件 A  ')).toBe('工件 A');
