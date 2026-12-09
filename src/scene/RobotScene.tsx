@@ -19,6 +19,9 @@ import { createSurfaceVisual, updateSurfaceVisual, disposeSurfaceVisual, createS
   updateSurfaceRegionVisual, pickSurface, surfaceDiagnostics,
   type SurfaceVisual, type SurfaceRegionVisual, type SceneSurfaceRegion } from './surface-visuals';
 export type { SceneSurfaceRegion } from './surface-visuals';
+import { createSurfaceProjectionVisual, updateSurfaceProjectionVisual, poseAxesGeometry,
+  type SurfaceProjectionVisual, type SceneSurfaceProjection } from './projection-visuals';
+export type { SceneSurfaceProjection } from './projection-visuals';
 import "./scene.css";
 
 export interface ScenePath {
@@ -26,6 +29,8 @@ export interface ScenePath {
   name: string;
   points: { id: string; name?: string; pose: Pose }[];
   selected?: boolean;
+  /** Show a small RGB coordinate frame at every point, including its resolved tool roll. */
+  showPointFrames?: boolean;
 }
 
 export interface SceneReferenceFrame { id: string; name: string; pose: Pose; selected?: boolean }
@@ -73,6 +78,7 @@ export interface RobotSceneProps {
   surfacePickingEnabled?: boolean;
   surfacePickSurfaceId?: string | null;
   surfaceRegion?: SceneSurfaceRegion | null;
+  surfaceProjection?: SceneSurfaceProjection | null;
   onSurfacePick?: (point: SurfacePick) => void;
   onSelectSurface?: (id: string) => void;
 }
@@ -90,6 +96,7 @@ interface PathVisual {
   root: THREE.Group;
   line: THREE.Line<THREE.BufferGeometry, THREE.LineDashedMaterial>;
   points: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>;
+  frames: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>;
   signature: string;
   source: ScenePath;
 }
@@ -130,6 +137,7 @@ interface SceneState {
   surfaces: Map<string, SurfaceVisual>;
   surfaceRegion: SurfaceRegionVisual;
   surfaceRegionSource: SceneSurfaceRegion | null;
+  surfaceProjection: SurfaceProjectionVisual;
   surfacePickingEnabled: boolean;
   selectedPoint: THREE.Group;
   selectedPointCaption: THREE.Sprite;
@@ -416,9 +424,11 @@ function updateScenePaths(state: SceneState, paths: ScenePath[] = [], selectedPo
         color: 0x507aa5, dashSize: 0.018, gapSize: 0.012, transparent: true, opacity: 0.65, depthWrite: false,
       }));
       const points = new THREE.Points(geometry, new THREE.PointsMaterial({ color: 0x507aa5, size: 6, sizeAttenuation: false, depthWrite: false }));
+      const frames = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ vertexColors: true, depthTest: false, depthWrite: false }));
       line.renderOrder = 5; points.renderOrder = 6;
-      root.add(line, points);
-      visual = { root, line, points, signature: "", source: path };
+      frames.renderOrder = 9;
+      root.add(line, points, frames);
+      visual = { root, line, points, frames, signature: "", source: path };
       state.scenePaths.set(path.id, visual);
       state.scene.add(root);
     }
@@ -426,16 +436,19 @@ function updateScenePaths(state: SceneState, paths: ScenePath[] = [], selectedPo
     visual.source = path;
     const valid = path.points.every(point => validScenePose(point.pose));
     visual.root.visible = valid && path.points.length > 0;
-    const signature = JSON.stringify(path.points.map(point => point.pose.position));
+    const signature = JSON.stringify([path.points.map(point => point.pose), Boolean(path.showPointFrames)]);
     if (valid && signature !== visual.signature) {
       visual.line.geometry.dispose(); // Shared by line and point markers.
       const geometry = new THREE.BufferGeometry().setFromPoints(path.points.map(point => new THREE.Vector3(...point.pose.position).multiplyScalar(SCALE)));
       visual.line.geometry = geometry;
       visual.points.geometry = geometry;
       visual.line.computeLineDistances();
+      visual.frames.geometry.dispose();
+      visual.frames.geometry = poseAxesGeometry(path.showPointFrames ? path.points.map(point => point.pose) : []);
       visual.signature = signature;
     }
     visual.line.visible = path.points.length > 1;
+    visual.frames.visible = Boolean(path.showPointFrames);
     visual.line.material.color.setHex(path.selected ? 0x2c6fa5 : 0x7892ac);
     visual.line.material.opacity = path.selected ? 0.95 : 0.5;
     visual.points.material.color.setHex(path.selected ? 0x2c6fa5 : 0x7892ac);
@@ -495,6 +508,7 @@ function updateSurfaces(state: SceneState, props: RobotSceneProps): void {
   state.surfaceRegionSource = props.surfaceRegion ?? null;
   state.surfacePickingEnabled = Boolean(props.surfacePickingEnabled);
   updateSurfaceRegionVisual(state.surfaceRegion, props.surfaceRegion, surfaces);
+  updateSurfaceProjectionVisual(state.surfaceProjection, props.surfaceProjection);
   state.renderer.domElement.style.cursor = props.surfacePickingEnabled ? 'crosshair' : '';
   adjustSurfaceClipping(state);
   state.renderer.shadowMap.needsUpdate = true;
@@ -733,12 +747,15 @@ function updateDiagnostics(state: SceneState): void {
   canvas.dataset.dangerZone = JSON.stringify(dangerZones[0] ?? { enabled: false });
   canvas.dataset.scenePaths = JSON.stringify([...state.scenePaths.values()].map(visual => ({
     id: visual.source.id, name: visual.source.name, selected: Boolean(visual.source.selected), visible: visual.root.visible,
+    pointFrames: visual.frames.visible ? visual.source.points.length : 0,
     points: visual.source.points.map(point => ({ id: point.id, name: point.name ?? point.id, position: point.pose.position, orientation: point.pose.orientation })),
   })));
   canvas.dataset.sceneSurfaces = JSON.stringify(surfaceDiagnostics([...state.surfaces.values()], camera, rect));
   canvas.dataset.surfacePicking = String(state.surfacePickingEnabled);
   canvas.dataset.surfaceRegion = JSON.stringify(state.surfaceRegionSource);
   canvas.dataset.surfaceRegionVisible = String(state.surfaceRegion.root.visible);
+  canvas.dataset.surfaceProjection = JSON.stringify(state.surfaceProjection.source);
+  canvas.dataset.surfaceProjectionVisible = String(state.surfaceProjection.root.visible);
   canvas.dataset.selectedPointId = state.selectedPointId ?? "";
   canvas.dataset.selectedPointPose = state.selectedPoint.visible ? JSON.stringify({
     position: state.selectedPoint.position.toArray().map(value => value / SCALE),
@@ -897,9 +914,10 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
     helper.visible = false;
     scene.add(helper);
     const surfaceRegion = createSurfaceRegionVisual(); scene.add(surfaceRegion.root);
+    const surfaceProjection = createSurfaceProjectionVisual(); scene.add(surfaceProjection.root);
     const local: SceneState = { scene, camera, controls, renderer, robot, ghost, frames, tcp, flange, jointHighlight, selectedJointIndex: null, referenceFrames: new Map(), tools: new Map(), target, path, start, links: [], ghostLinks: [], zeroInverse: [], dirty: true,
       zoomTarget: 1, jogObject, zoneObject, manipulationTarget: "none", manipulatedZoneId: null, transform, finishDrag: () => {}, draggingPointer: null, dangerZones: new Map(),
-      scenePaths: new Map(), surfaces: new Map(), surfaceRegion, surfaceRegionSource: null, surfacePickingEnabled: false, selectedPoint, selectedPointCaption, selectedPointText: "POINT", selectedPointId: null,
+      scenePaths: new Map(), surfaces: new Map(), surfaceRegion, surfaceRegionSource: null, surfaceProjection, surfacePickingEnabled: false, selectedPoint, selectedPointCaption, selectedPointText: "POINT", selectedPointId: null,
       genericLinks: [], genericFocus: null, genericFocusLocal: null, genericRadius: 1, genericModelId: null, genericJoints: [], robotJoints: [], grid, ground, key };
     const updateTheme = () => applySceneTheme(local);
     updateTheme();
@@ -1308,7 +1326,7 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
 
   useEffect(() => {
     if (state.current) updateSurfaces(state.current, props);
-  }, [props.sceneSurfaces, props.selectedSurfaceId, props.surfaceRegion, props.surfacePickingEnabled, mounted]);
+  }, [props.sceneSurfaces, props.selectedSurfaceId, props.surfaceRegion, props.surfaceProjection, props.surfacePickingEnabled, mounted]);
 
   useEffect(() => {
     const local = state.current;

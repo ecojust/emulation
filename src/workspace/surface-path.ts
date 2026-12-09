@@ -7,6 +7,11 @@ export interface SurfaceUvSettings {
   readonly vSpacingMm: number;
   readonly reverseNormal: boolean;
 }
+export interface SurfaceProjectionPathSettings extends SurfaceUvSettings {
+  readonly widthMm: number;
+  readonly heightMm: number;
+  readonly offsetMm: number;
+}
 /** Geometry only: arbitrary surface targets have no invented robot joints. */
 export interface SurfacePathSample {
   /** TCP pose in the owning Path frame. Its positive Z follows the chosen surface normal. */
@@ -19,7 +24,7 @@ export interface SurfacePathPoint extends SurfacePathSample {
   readonly name: string;
 }
 export interface SurfacePathData {
-  readonly kind: 'region' | 'uv';
+  readonly kind: 'region' | 'uv' | 'projection';
   readonly revision: number;
   readonly surfaceId: string;
   readonly surfaceRevision: number;
@@ -27,7 +32,7 @@ export interface SurfacePathData {
   /** In boundary order: U0V0, U1V0, U1V1, U0V1. */
   readonly controlPointIds: readonly string[];
   readonly source?: { readonly pathId: string; readonly revision: number };
-  readonly settings?: SurfaceUvSettings;
+  readonly settings?: SurfaceUvSettings | SurfaceProjectionPathSettings;
   /** Present only after every generated target has a validated joint solution. */
   readonly resolvedRevision?: number;
   /** Keep stale geometry visible while prohibiting motion and export. */
@@ -54,6 +59,13 @@ export function validateSurfaceUvSettings(value: unknown): SurfaceUvSettings {
   requireValue(typeof value.reverseNormal === 'boolean', '法向方向');
   return Object.freeze({ uSpacingMm: value.uSpacingMm as number, vSpacingMm: value.vSpacingMm as number, reverseNormal: value.reverseNormal });
 }
+export function validateSurfaceProjectionPathSettings(value: unknown): SurfaceProjectionPathSettings {
+  const common = validateSurfaceUvSettings(value);
+  requireValue(record(value), '矩形投影设置');
+  for (const dimension of [value.widthMm, value.heightMm]) requireValue(typeof dimension === 'number' && Number.isFinite(dimension) && dimension > 0 && dimension <= SURFACE_PATH_LIMITS.coordinateMm, '矩形宽高必须为有限正数（mm）');
+  requireValue(typeof value.offsetMm === 'number' && Number.isFinite(value.offsetMm) && value.offsetMm >= 0 && value.offsetMm <= SURFACE_PATH_LIMITS.coordinateMm, '投影平面距离必须为有限非负数（mm）');
+  return Object.freeze({ ...common, widthMm: value.widthMm as number, heightMm: value.heightMm as number, offsetMm: value.offsetMm });
+}
 export function validateSurfacePathSample(value: unknown): SurfacePathSample {
   requireValue(record(value) && record(value.pick), '表面点');
   const p = value.pick;
@@ -68,9 +80,9 @@ export function validateSurfacePathSample(value: unknown): SurfacePathSample {
 }
 /** Validation is bounded and preserves exact poses instead of normalizing/round-tripping them. */
 export function validateSurfacePath(value: unknown): SurfacePathData {
-  requireValue(record(value) && (value.kind === 'region' || value.kind === 'uv'), '区域类型');
+  requireValue(record(value) && (value.kind === 'region' || value.kind === 'uv' || value.kind === 'projection'), '区域类型');
   revision(value.revision); identifier(value.surfaceId); revision(value.surfaceRevision);
-  requireValue(Array.isArray(value.points) && value.points.length <= (value.kind === 'uv' ? SURFACE_PATH_LIMITS.uvPoints : SURFACE_PATH_LIMITS.regionPoints), '表面点数量');
+  requireValue(Array.isArray(value.points) && value.points.length <= (value.kind === 'region' ? SURFACE_PATH_LIMITS.regionPoints : SURFACE_PATH_LIMITS.uvPoints), '表面点数量');
   const ids = new Set<string>();
   const points = Array.from(value.points, raw => {
     requireValue(record(raw), '表面点'); identifier(raw.id); requireValue(!ids.has(raw.id), '重复表面点'); ids.add(raw.id);
@@ -90,9 +102,14 @@ export function validateSurfacePath(value: unknown): SurfacePathData {
     requireValue(value.source === undefined && value.settings === undefined && value.resolvedRevision === undefined, '点选区域不能伪装已求解路径');
     return Object.freeze({ ...base, ...(value.invalidated ? { invalidated: true as const } : {}) });
   }
-  requireValue(points.length > 0 && controls.length === 0 && record(value.source), 'UV路径来源');
-  identifier(value.source.pathId); revision(value.source.revision);
+  requireValue(points.length > 0 && controls.length === 0, '加工路径必须包含目标且不能包含区域控制点');
   if (value.resolvedRevision !== undefined) { revision(value.resolvedRevision); requireValue(value.resolvedRevision === value.revision && value.invalidated !== true, '已求解修订'); }
-  return Object.freeze({ ...base, source: Object.freeze({ pathId: value.source.pathId, revision: value.source.revision }), settings: validateSurfaceUvSettings(value.settings),
-    ...(value.resolvedRevision !== undefined ? { resolvedRevision: value.resolvedRevision } : {}), ...(value.invalidated ? { invalidated: true as const } : {}) });
+  const solved = { ...(value.resolvedRevision !== undefined ? { resolvedRevision: value.resolvedRevision } : {}), ...(value.invalidated ? { invalidated: true as const } : {}) };
+  if (value.kind === 'projection') {
+    requireValue(value.source === undefined, '矩形投影路径直接关联工件，不能引用区域Path');
+    return Object.freeze({ ...base, settings: validateSurfaceProjectionPathSettings(value.settings), ...solved });
+  }
+  requireValue(record(value.source), 'UV路径来源');
+  identifier(value.source.pathId); revision(value.source.revision);
+  return Object.freeze({ ...base, source: Object.freeze({ pathId: value.source.pathId, revision: value.source.revision }), settings: validateSurfaceUvSettings(value.settings), ...solved });
 }
