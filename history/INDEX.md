@@ -13,6 +13,7 @@
 | [2026-12-09-003](2026-12-09-003.md) | completed | 移除模型导入面数等硬限制 | [草稿PR #18](https://github.com/ecojust/emulation/pull/18)已推送；86 TS、24 Rust、1真实UI及构建通过，未合并／发布。 |
 | [2026-12-09-002](2026-12-09-002.md) | in_progress | 发布矩形投影功能新版 | 准备v0.8.0与PR #17合并，等待正式同源检查和安装验收。 |
 | [2026-12-09-001](2026-12-09-001.md) | completed | 内置大巴、单面矩形投影与连续robtarget Path | [草稿PR #17](https://github.com/ecojust/emulation/pull/17)已推送；构建、1903 TS＋新增原生集成、154 Rust、5开发＋1生产UI通过，大巴15点实际播放完成；未合并/发布。 |
+| [2026-11-17-001](2026-11-17-001.md) | completed | Path点局部坐标系及默认Z轴旋转 | [PR #16](https://github.com/ecojust/emulation/pull/16)已在独立分支解决与master冲突；合并后88项定向测试、5开发＋2生产UI及构建通过，待主agent推送并合并；未发布。 |
 | [2026-11-16-004](2026-11-16-004.md) | completed | 发布新版供用户测试 | PR #15已合并master，v0.7.1公开为latest（7de7d85）；172 Rust、1865 TS、76＋20 UI及ARM／Windows实装通过，5项公共资产下载校验一致。 |
 | [2026-11-16-003](2026-11-16-003.md) | completed | RobotStudio同型号精度及Joint导出优化 | PR #15已合并并随v0.7.1发布；按最终RAPID数值原生重算，P007最大差0.00000763°，正式同源验证及公共下载证据见004。 |
 | [2026-11-16-002](2026-11-16-002.md) | completed | 合并并发布新版本 | #13／#14已合并master／4ac115e，v0.7.0公开为latest；172 Rust、1847 TS、75＋19 UI及ARM／Windows实装通过，5项公共资产校验一致。 |

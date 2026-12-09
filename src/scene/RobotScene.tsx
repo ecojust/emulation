@@ -19,7 +19,7 @@ import { createSurfaceVisual, updateSurfaceVisual, disposeSurfaceVisual, createS
   updateSurfaceRegionVisual, pickSurface, surfaceDiagnostics,
   type SurfaceVisual, type SurfaceRegionVisual, type SceneSurfaceRegion } from './surface-visuals';
 export type { SceneSurfaceRegion } from './surface-visuals';
-import { createSurfaceProjectionVisual, updateSurfaceProjectionVisual, poseAxesGeometry,
+import { createSurfaceProjectionVisual, updateSurfaceProjectionVisual,
   type SurfaceProjectionVisual, type SceneSurfaceProjection } from './projection-visuals';
 export type { SceneSurfaceProjection } from './projection-visuals';
 import "./scene.css";
@@ -29,8 +29,6 @@ export interface ScenePath {
   name: string;
   points: { id: string; name?: string; pose: Pose }[];
   selected?: boolean;
-  /** Show a small RGB coordinate frame at every point, including its resolved tool roll. */
-  showPointFrames?: boolean;
 }
 
 export interface SceneReferenceFrame { id: string; name: string; pose: Pose; selected?: boolean }
@@ -73,6 +71,13 @@ export interface RobotSceneProps {
   onDangerZoneDrag?: (dragging: boolean) => void;
   scenePaths?: ScenePath[];
   selectedPointId?: string | null;
+  /** Explicit Path-target editing, independent of flange/TCP Jog. */
+  targetRotationEnabled?: boolean;
+  targetRotationPending?: boolean;
+  targetRotationResetRevision?: number;
+  onTargetRotationStart?: () => void;
+  onTargetRotationMove?: (worldPose: Pose) => void;
+  onTargetRotationEnd?: (cancelled: boolean) => void;
   sceneSurfaces?: readonly SceneSurface[];
   selectedSurfaceId?: string | null;
   surfacePickingEnabled?: boolean;
@@ -97,7 +102,7 @@ interface PathVisual {
   root: THREE.Group;
   line: THREE.Line<THREE.BufferGeometry, THREE.LineDashedMaterial>;
   points: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>;
-  frames: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>;
+  axes: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>;
   signature: string;
   source: ScenePath;
 }
@@ -128,10 +133,12 @@ interface SceneState {
   zoomTarget: number;
   jogObject: THREE.Object3D;
   zoneObject: THREE.Object3D;
-  manipulationTarget: "tcp" | "zone" | "none";
+  targetObject: THREE.Object3D;
+  manipulatedPointId: string | null;
+  manipulationTarget: "tcp" | "zone" | "target" | "none";
   manipulatedZoneId: string | null;
   transform: TransformControls;
-  finishDrag: () => void;
+  finishDrag: (cancelled?: boolean) => void;
   draggingPointer: number | null;
   dangerZones: Map<string, DangerVisual>;
   scenePaths: Map<string, PathVisual>;
@@ -408,6 +415,45 @@ function updateDangerZones(state: SceneState, zones: RobotSceneProps["dangerZone
   state.dirty = true;
 }
 
+/** Three segments per target, in one draw call per Path. World poses arrive in mm. */
+function pathAxesGeometry(points: ScenePath["points"]): THREE.BufferGeometry {
+  const positions: number[] = [], colors: number[] = [];
+  const basis = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
+  const palette = AXIS_COLORS.map(color => new THREE.Color(color));
+  for (const { pose } of points) {
+    const origin = new THREE.Vector3(...pose.position).multiplyScalar(SCALE);
+    const [w, x, y, z] = pose.orientation, rotation = new THREE.Quaternion(x, y, z, w).normalize();
+    for (let axis = 0; axis < 3; axis++) {
+      const tip = basis[axis].clone().applyQuaternion(rotation).multiplyScalar(.025).add(origin);
+      positions.push(...origin.toArray(), ...tip.toArray());
+      colors.push(...palette[axis].toArray(), ...palette[axis].toArray());
+    }
+  }
+  return new THREE.BufferGeometry()
+    .setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+    .setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+}
+
+
+/** Keep the selected point's short axes in sync with its transient larger marker. */
+function updateTargetAxes(state: SceneState, pointId: string | null, pose: Pose): void {
+  if (!pointId) return;
+  for (const visual of state.scenePaths.values()) {
+    const index = visual.source.points.findIndex(point => point.id === pointId);
+    const positions = visual.axes.geometry.getAttribute('position');
+    if (index < 0 || !positions || positions.count !== visual.source.points.length * 6) continue;
+    const origin = new THREE.Vector3(...pose.position).multiplyScalar(SCALE);
+    const [w, x, y, z] = pose.orientation, rotation = new THREE.Quaternion(x, y, z, w).normalize();
+    for (let axis = 0; axis < 3; axis++) {
+      const tip = new THREE.Vector3().setComponent(axis, .025).applyQuaternion(rotation).add(origin);
+      positions.setXYZ(index * 6 + axis * 2, origin.x, origin.y, origin.z);
+      positions.setXYZ(index * 6 + axis * 2 + 1, tip.x, tip.y, tip.z);
+    }
+    positions.needsUpdate = true;
+    visual.axes.geometry.computeBoundingSphere();
+  }
+}
+
 function updateScenePaths(state: SceneState, paths: ScenePath[] = [], selectedPointId?: string | null): void {
   const retained = new Set(paths.map(path => path.id));
   for (const [id, visual] of state.scenePaths) if (!retained.has(id)) {
@@ -425,11 +471,13 @@ function updateScenePaths(state: SceneState, paths: ScenePath[] = [], selectedPo
         color: 0x507aa5, dashSize: 0.018, gapSize: 0.012, transparent: true, opacity: 0.65, depthWrite: false,
       }));
       const points = new THREE.Points(geometry, new THREE.PointsMaterial({ color: 0x507aa5, size: 6, sizeAttenuation: false, depthWrite: false }));
-      const frames = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ vertexColors: true, depthTest: false, depthWrite: false }));
-      line.renderOrder = 5; points.renderOrder = 6;
-      frames.renderOrder = 9;
-      root.add(line, points, frames);
-      visual = { root, line, points, frames, signature: "", source: path };
+      const axes = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({
+        vertexColors: true, transparent: true, opacity: .85, depthTest: false, depthWrite: false,
+      }));
+      axes.name = 'Path target local XYZ axes';
+      line.renderOrder = 5; points.renderOrder = 6; axes.renderOrder = 7;
+      root.add(line, points, axes);
+      visual = { root, line, points, axes, signature: "", source: path };
       state.scenePaths.set(path.id, visual);
       state.scene.add(root);
     }
@@ -437,19 +485,18 @@ function updateScenePaths(state: SceneState, paths: ScenePath[] = [], selectedPo
     visual.source = path;
     const valid = path.points.every(point => validScenePose(point.pose));
     visual.root.visible = valid && path.points.length > 0;
-    const signature = JSON.stringify([path.points.map(point => point.pose), Boolean(path.showPointFrames)]);
+    const signature = JSON.stringify(path.points.map(point => point.pose));
     if (valid && signature !== visual.signature) {
       visual.line.geometry.dispose(); // Shared by line and point markers.
       const geometry = new THREE.BufferGeometry().setFromPoints(path.points.map(point => new THREE.Vector3(...point.pose.position).multiplyScalar(SCALE)));
       visual.line.geometry = geometry;
       visual.points.geometry = geometry;
       visual.line.computeLineDistances();
-      visual.frames.geometry.dispose();
-      visual.frames.geometry = poseAxesGeometry(path.showPointFrames ? path.points.map(point => point.pose) : []);
+      visual.axes.geometry.dispose();
+      visual.axes.geometry = pathAxesGeometry(path.points);
       visual.signature = signature;
     }
     visual.line.visible = path.points.length > 1;
-    visual.frames.visible = Boolean(path.showPointFrames);
     visual.line.material.color.setHex(path.selected ? 0x2c6fa5 : 0x7892ac);
     visual.line.material.opacity = path.selected ? 0.95 : 0.5;
     visual.points.material.color.setHex(path.selected ? 0x2c6fa5 : 0x7892ac);
@@ -458,7 +505,9 @@ function updateScenePaths(state: SceneState, paths: ScenePath[] = [], selectedPo
   state.selectedPoint.visible = Boolean(selected);
   state.selectedPointId = selected?.id ?? null;
   if (selected) {
-    setPose(state.selectedPoint, selected.pose);
+    if (state.manipulationTarget !== 'target' || state.draggingPointer === null || state.manipulatedPointId !== selected.id) {
+      setPose(state.selectedPoint, selected.pose);
+    }
     const text = Array.from(selected.name?.trim() || selected.id).slice(0, 28).join("");
     if (text !== state.selectedPointText) {
       state.selectedPoint.remove(state.selectedPointCaption);
@@ -695,13 +744,17 @@ function updateDiagnostics(state: SceneState): void {
   canvas.dataset.jogSpace = transform.space;
   canvas.dataset.jogAxis = state.manipulationTarget === "tcp" ? transform.axis ?? "" : "";
   canvas.dataset.zoneAxis = state.manipulationTarget === "zone" ? transform.axis ?? "" : "";
+  canvas.dataset.targetRotationAxis = state.manipulationTarget === 'target' ? transform.axis ?? '' : '';
+  canvas.dataset.targetRotationDragging = String(state.draggingPointer !== null && state.manipulationTarget === 'target');
+  canvas.dataset.targetRotationPointId = state.manipulatedPointId ?? '';
+  canvas.dataset.targetRotationPose = JSON.stringify(actualPose(state.targetObject));
   canvas.dataset.jogPose = JSON.stringify({ position: jogObject.position.toArray().map(v => v / SCALE), orientation: [jogObject.quaternion.w, jogObject.quaternion.x, jogObject.quaternion.y, jogObject.quaternion.z] });
   const handles: Record<string, { x: number; y: number }> = {};
   if (transform.enabled && transform.getHelper().visible) {
     const gizmo = transform.getHelper().children.find(child => (child as TransformControlsGizmo).isTransformControlsGizmo) as TransformControlsGizmo | undefined;
     const picker = gizmo?.picker[transform.mode];
     const raycaster = new THREE.Raycaster();
-    const origin = (state.manipulationTarget === "zone" ? state.zoneObject : jogObject).position.clone().project(camera);
+    const origin = (state.manipulationTarget === "zone" ? state.zoneObject : state.manipulationTarget === "target" ? state.targetObject : jogObject).position.clone().project(camera);
     if (picker) for (const axis of ["X", "Y", "Z"]) {
       const meshes = picker.children.filter(child => child.name === axis && child.visible) as THREE.Mesh[];
       for (const mesh of meshes) {
@@ -735,6 +788,7 @@ function updateDiagnostics(state: SceneState): void {
   }
   canvas.dataset.jogHandles = JSON.stringify(state.manipulationTarget === "tcp" ? handles : {});
   canvas.dataset.zoneHandles = JSON.stringify(state.manipulationTarget === "zone" ? handles : {});
+  canvas.dataset.targetRotationHandles = JSON.stringify(state.manipulationTarget === 'target' ? handles : {});
   const dangerZones = [...state.dangerZones].map(([id, visual]) => {
     if (!visual.root.visible) return { id, enabled: false };
     const bounds = new THREE.Box3().setFromObject(visual.body);
@@ -748,9 +802,18 @@ function updateDiagnostics(state: SceneState): void {
   canvas.dataset.dangerZone = JSON.stringify(dangerZones[0] ?? { enabled: false });
   canvas.dataset.scenePaths = JSON.stringify([...state.scenePaths.values()].map(visual => ({
     id: visual.source.id, name: visual.source.name, selected: Boolean(visual.source.selected), visible: visual.root.visible,
-    pointFrames: visual.frames.visible ? visual.source.points.length : 0,
+    pointFrames: visual.root.visible && visual.axes.visible ? visual.source.points.length : 0,
     points: visual.source.points.map(point => ({ id: point.id, name: point.name ?? point.id, position: point.pose.position, orientation: point.pose.orientation })),
   })));
+  canvas.dataset.pathTargetAxes = JSON.stringify([...state.scenePaths.values()].map(visual => {
+    const positions = visual.axes.geometry.getAttribute('position');
+    return { pathId: visual.source.id, visible: visual.root.visible && visual.axes.visible,
+      // Read the rendered geometry rather than echoing the source poses.
+      points: positions && visual.root.visible && positions.count === visual.source.points.length * 6 ? visual.source.points.map((point, index) => ({ id: point.id,
+        segmentsMm: Array.from({ length: 3 }, (_, axis) => [0, 1].map(end =>
+          new THREE.Vector3().fromBufferAttribute(positions, index * 6 + axis * 2 + end)
+            .applyMatrix4(visual.axes.matrixWorld).multiplyScalar(1000).toArray())) })) : [] };
+  }));
   canvas.dataset.sceneSurfaces = JSON.stringify(surfaceDiagnostics([...state.surfaces.values()], camera, rect));
   canvas.dataset.surfacePicking = String(state.surfacePickingEnabled);
   canvas.dataset.surfaceRegion = JSON.stringify(state.surfaceRegionSource);
@@ -777,10 +840,16 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
   const [mounted, setMounted] = useState(false);
   const selectedZone = props.dangerZones?.find(zone => zone.id === props.selectedDangerZoneId);
   const zoneTargetId = !props.surfacePickingEnabled && props.zoneManipulationEnabled && props.onDangerZoneMove && usableZone(selectedZone) ? selectedZone.id : null;
-  const tcpManipulationEnabled = !props.surfacePickingEnabled && props.robotPresent !== false && !props.zoneManipulationEnabled && Boolean(props.jogEnabled);
-  const gizmoMode = zoneTargetId ? "translate" : props.jogMode ?? "translate";
-  const gizmoSpace = zoneTargetId ? "world" : props.jogSpace ?? "world";
-  const gizmoResetRevision = zoneTargetId ? 0 : props.jogResetRevision;
+  const selectedTargetPath = props.scenePaths?.find(path => path.points.some(point => point.id === props.selectedPointId)
+    && path.points.every(point => validScenePose(point.pose)));
+  const selectedTarget = selectedTargetPath?.points.find(point => point.id === props.selectedPointId);
+  const hasSelectedPathTarget = Boolean(selectedTarget);
+  const rotationTargetId = !zoneTargetId && !props.surfacePickingEnabled && props.targetRotationEnabled && props.onTargetRotationMove
+    && selectedTarget && validScenePose(selectedTarget.pose) ? selectedTarget.id : null;
+  const tcpManipulationEnabled = !rotationTargetId && !props.surfacePickingEnabled && props.robotPresent !== false && !props.zoneManipulationEnabled && Boolean(props.jogEnabled);
+  const gizmoMode = zoneTargetId ? "translate" : rotationTargetId ? "rotate" : props.jogMode ?? "translate";
+  const gizmoSpace = zoneTargetId ? "world" : rotationTargetId ? "local" : props.jogSpace ?? "world";
+  const gizmoResetRevision = zoneTargetId ? 0 : rotationTargetId ? props.targetRotationResetRevision : props.jogResetRevision;
 
   useEffect(() => {
     const element = host.current;
@@ -888,6 +957,9 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
     const zoneObject = new THREE.Object3D();
     zoneObject.name = "Selected danger zone center";
     scene.add(zoneObject);
+    const targetObject = new THREE.Object3D();
+    targetObject.name = 'Requested Path target local Z rotation';
+    scene.add(targetObject);
     const selectedPoint = new THREE.Group();
     selectedPoint.name = "Selected Path point";
     const pointAxes = new THREE.AxesHelper(0.06);
@@ -917,7 +989,7 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
     const surfaceRegion = createSurfaceRegionVisual(); scene.add(surfaceRegion.root);
     const surfaceProjection = createSurfaceProjectionVisual(); scene.add(surfaceProjection.root);
     const local: SceneState = { scene, camera, controls, renderer, robot, ghost, frames, tcp, flange, jointHighlight, selectedJointIndex: null, referenceFrames: new Map(), tools: new Map(), target, path, start, links: [], ghostLinks: [], zeroInverse: [], dirty: true,
-      zoomTarget: 1, jogObject, zoneObject, manipulationTarget: "none", manipulatedZoneId: null, transform, finishDrag: () => {}, draggingPointer: null, dangerZones: new Map(),
+      zoomTarget: 1, jogObject, zoneObject, targetObject, manipulatedPointId: null, manipulationTarget: "none", manipulatedZoneId: null, transform, finishDrag: () => {}, draggingPointer: null, dangerZones: new Map(),
       scenePaths: new Map(), surfaces: new Map(), surfaceRegion, surfaceRegionSource: null, surfaceProjection, surfacePickingEnabled: false, selectedPoint, selectedPointCaption, selectedPointText: "POINT", selectedPointId: null,
       genericLinks: [], genericFocus: null, genericFocusLocal: null, genericRadius: 1, genericModelId: null, genericJoints: [], robotJoints: [], grid, ground, key };
     const updateTheme = () => applySceneTheme(local);
@@ -939,7 +1011,8 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
       local.zoomTarget = camera.position.distanceTo(controls.target);
       controls.enabled = false;
     };
-    const finishDrag = () => {
+    let targetDragStart: Pose | null = null;
+    const finishDrag = (cancelled = true) => {
       const id = local.draggingPointer;
       if (id === null) return;
       const target = local.manipulationTarget;
@@ -947,7 +1020,15 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
       transform.pointerUp({ button: 0 } as PointerEvent);
       if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
       controls.enabled = true;
-      if (target === "zone") latest.current.onDangerZoneDrag?.(false);
+      if (target === 'target') {
+        if (cancelled && targetDragStart) {
+          setPose(targetObject, targetDragStart);
+          if (local.selectedPointId === local.manipulatedPointId) setPose(selectedPoint, targetDragStart);
+          updateTargetAxes(local, local.manipulatedPointId, targetDragStart);
+        }
+        targetDragStart = null;
+        latest.current.onTargetRotationEnd?.(cancelled);
+      } else if (target === "zone") latest.current.onDangerZoneDrag?.(false);
       else if (target === "tcp") {
         latest.current.onJogEnd?.();
         if (!latest.current.jogPending) { const world = worldRobotPoses(latest.current); if (world) setPose(jogObject, world.tcp); }
@@ -955,6 +1036,7 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
       local.dirty = true;
     };
     local.finishDrag = finishDrag;
+    const cancelDrag = () => finishDrag(true);
     const targetIsEnabled = () => {
       const current = latest.current;
       if (current.surfacePickingEnabled) return false;
@@ -962,6 +1044,11 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
         return Boolean(current.zoneManipulationEnabled && current.selectedDangerZoneId === local.manipulatedZoneId
           && current.onDangerZoneMove
           && usableZone(current.dangerZones?.find(zone => zone.id === local.manipulatedZoneId)));
+      }
+      if (local.manipulationTarget === 'target') {
+        return Boolean(current.targetRotationEnabled && current.onTargetRotationMove
+          && current.selectedPointId === local.manipulatedPointId
+          && current.scenePaths?.some(path => path.points.some(point => point.id === local.manipulatedPointId && validScenePose(point.pose))));
       }
       return local.manipulationTarget === "tcp" && !current.zoneManipulationEnabled && Boolean(current.robotPresent !== false && current.jogEnabled);
     };
@@ -974,10 +1061,10 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
         && local.draggingPointer === null && (current.surfacePickingEnabled || current.onSelectSurface)
         ? { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false, picking: Boolean(current.surfacePickingEnabled),
           surfaceId: current.surfacePickSurfaceId ?? null, contextKey: current.surfacePickContextKey ?? null, camera: camera.position.clone(), rotation: camera.quaternion.clone(), focus: controls.target.clone() } : null;
-      if (!targetIsEnabled() || (local.manipulationTarget === "tcp" && latest.current.jogPending) || !transform.enabled || event.button !== 0 || local.draggingPointer !== null) return;
+      if (!targetIsEnabled() || (local.manipulationTarget === "tcp" && latest.current.jogPending) || (local.manipulationTarget === "target" && latest.current.targetRotationPending) || !transform.enabled || event.button !== 0 || local.draggingPointer !== null) return;
       scene.updateMatrixWorld(true);
       transform.pointerHover(pointer(event));
-      if (!transform.axis) return;
+      if (!transform.axis || local.manipulationTarget === "target" && transform.axis !== "Z") return;
       surfacePointer = null;
       event.preventDefault(); event.stopImmediatePropagation();
       freezeOrbit();
@@ -985,7 +1072,11 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
       if (!transform.dragging) { controls.enabled = true; return; }
       local.draggingPointer = event.pointerId;
       canvas.setPointerCapture(event.pointerId);
-      if (local.manipulationTarget === "zone") latest.current.onDangerZoneDrag?.(true);
+      if (local.manipulationTarget === 'target') {
+        targetDragStart = { position: targetObject.position.toArray().map(v => v / SCALE) as Vec3,
+          orientation: [targetObject.quaternion.w, targetObject.quaternion.x, targetObject.quaternion.y, targetObject.quaternion.z] };
+        latest.current.onTargetRotationStart?.();
+      } else if (local.manipulationTarget === "zone") latest.current.onDangerZoneDrag?.(true);
       else latest.current.onJogStart?.();
       local.dirty = true;
     };
@@ -1026,7 +1117,7 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
       }
       if (event.pointerId !== local.draggingPointer) return;
       event.preventDefault(); event.stopImmediatePropagation();
-      finishDrag();
+      finishDrag(event.type === "pointercancel" || !targetIsEnabled());
     };
     const onLostCapture = (event: PointerEvent) => { if (surfacePointer?.id === event.pointerId) surfacePointer = null; if (event.pointerId === local.draggingPointer) finishDrag(); };
     const onEscape = (event: KeyboardEvent) => { if (event.key === "Escape") { surfacePointer = null; if (local.draggingPointer !== null) { event.preventDefault(); finishDrag(); } } };
@@ -1048,6 +1139,15 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
           // Move the visual immediately; React owns the final values and the inspection request.
           local.dangerZones.get(local.manipulatedZoneId)?.root.position.copy(zoneObject.position);
           latest.current.onDangerZoneMove?.(local.manipulatedZoneId, center);
+        } else if (local.manipulationTarget === 'target' && targetDragStart) {
+          targetObject.position.fromArray(targetDragStart.position).multiplyScalar(SCALE);
+          targetObject.quaternion.normalize();
+          const pose: Pose = { position: [...targetDragStart.position],
+            orientation: [targetObject.quaternion.w, targetObject.quaternion.x, targetObject.quaternion.y, targetObject.quaternion.z] };
+          if (!validScenePose(pose)) { finishDrag(); return; }
+          setPose(selectedPoint, pose);
+          updateTargetAxes(local, local.manipulatedPointId, pose);
+          latest.current.onTargetRotationMove?.(pose);
         } else latest.current.onJogMove?.(poseFromJog());
       }
       local.dirty = true;
@@ -1060,7 +1160,7 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
     canvas.addEventListener("pointercancel", onPointerUp, true);
     canvas.addEventListener("lostpointercapture", onLostCapture);
     canvas.addEventListener("wheel", onWheel, { passive: false });
-    window.addEventListener("blur", finishDrag);
+    window.addEventListener("blur", cancelDrag);
     window.addEventListener("blur", clearSurfacePointer);
     window.addEventListener("keydown", onEscape);
     state.current = local;
@@ -1132,13 +1232,14 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
       local.draggingPointer = null; // Unmount must not schedule any new robot motion.
       if (captured !== null && canvas.hasPointerCapture(captured)) canvas.releasePointerCapture(captured);
       if (captured !== null && local.manipulationTarget === "zone") latest.current.onDangerZoneDrag?.(false);
+      if (captured !== null && local.manipulationTarget === "target") latest.current.onTargetRotationEnd?.(true);
       canvas.removeEventListener("pointerdown", onPointerDown, true);
       canvas.removeEventListener("pointermove", onPointerMove, true);
       canvas.removeEventListener("pointerup", onPointerUp, true);
       canvas.removeEventListener("pointercancel", onPointerUp, true);
       canvas.removeEventListener("lostpointercapture", onLostCapture);
       canvas.removeEventListener("wheel", onWheel);
-      window.removeEventListener("blur", finishDrag);
+      window.removeEventListener("blur", cancelDrag);
       window.removeEventListener("blur", clearSurfacePointer);
       window.removeEventListener("keydown", onEscape);
       transform.removeEventListener("change", onTransformChange);
@@ -1303,7 +1404,9 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
   useEffect(() => {
     const local = state.current;
     if (!local) return;
-    local.target.visible = props.targetPose !== null;
+    // The selected Path point already has a marker, label and local axes. Do
+    // not overlay an unchanged TARGET frame while its roll is being previewed.
+    local.target.visible = props.targetPose !== null && !hasSelectedPathTarget;
     if (props.targetPose) setPose(local.target, props.targetPose);
     local.path.geometry.dispose();
     local.path.geometry = new THREE.BufferGeometry().setFromPoints(props.path.map((sample) => new THREE.Vector3(...sample.pose.position).multiplyScalar(SCALE)));
@@ -1312,7 +1415,7 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
     local.start.visible = props.path.length > 1;
     if (props.path[0]) local.start.position.fromArray(props.path[0].pose.position).multiplyScalar(SCALE);
     local.dirty = true;
-  }, [props.targetPose, props.path, props.urdfModel, mounted]);
+  }, [props.targetPose, props.path, props.urdfModel, hasSelectedPathTarget, mounted]);
 
   useEffect(() => {
     if (state.current) updateHierarchy(state.current, props);
@@ -1334,7 +1437,17 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
     const local = state.current;
     if (!local) return;
     local.finishDrag();
+    // A released drag may still be awaiting IK. If selection/eligibility/reset
+    // changes before that result commits, remove its temporary short-axis pose
+    // even when the new selection no longer attaches a target gizmo.
+    const previousTarget = props.scenePaths?.flatMap(path => path.points).find(point => point.id === local.manipulatedPointId);
+    if (previousTarget && validScenePose(previousTarget.pose)) updateTargetAxes(local, local.manipulatedPointId, previousTarget.pose);
     local.manipulatedZoneId = zoneTargetId;
+    local.manipulatedPointId = rotationTargetId;
+    local.transform.axis = null;
+    local.transform.showX = !rotationTargetId;
+    local.transform.showY = !rotationTargetId;
+    local.transform.showZ = true;
     if (zoneTargetId) {
       const zone = props.dangerZones!.find(zone => zone.id === zoneTargetId)!;
       local.manipulationTarget = "zone";
@@ -1343,6 +1456,12 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
       local.transform.attach(local.zoneObject);
       local.transform.setMode("translate");
       local.transform.setSpace("world");
+    } else if (rotationTargetId && selectedTarget) {
+      local.manipulationTarget = 'target';
+      setPose(local.targetObject, selectedTarget.pose);
+      local.transform.attach(local.targetObject);
+      local.transform.setMode('rotate');
+      local.transform.setSpace('local');
     } else if (tcpManipulationEnabled) {
       local.manipulationTarget = "tcp";
       const world = worldRobotPoses(props); if (world) setPose(local.jogObject, world.tcp);
@@ -1356,7 +1475,18 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
     local.transform.enabled = local.manipulationTarget !== "none";
     local.transform.getHelper().visible = local.transform.enabled;
     local.dirty = true;
-  }, [props.model, props.urdfModel, tcpManipulationEnabled, gizmoMode, gizmoSpace, gizmoResetRevision, zoneTargetId, mounted]);
+  }, [props.model, props.urdfModel, tcpManipulationEnabled, gizmoMode, gizmoSpace, gizmoResetRevision, zoneTargetId, rotationTargetId, mounted]);
+
+  useEffect(() => {
+    const local = state.current;
+    if (!local || local.manipulationTarget !== 'target' || local.draggingPointer !== null || props.targetRotationPending) return;
+    if (selectedTarget) {
+      setPose(local.targetObject, selectedTarget.pose);
+      setPose(local.selectedPoint, selectedTarget.pose);
+      updateTargetAxes(local, local.manipulatedPointId, selectedTarget.pose);
+    }
+    local.dirty = true;
+  }, [props.scenePaths, props.selectedPointId, props.targetRotationPending, props.targetRotationResetRevision, mounted]);
 
   useEffect(() => {
     const local = state.current;

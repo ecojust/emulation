@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { getProgramProfile } from './program-templates';
 import {
   captureProgramPointToPath, createProgramPath, createProgramPathFromSnapshots, createProgramStore, getProgramPathPoints, removeProgramPath,
-  removeProgramPoint, renameProgramPath, replaceRobotProgram, replaceProgramPathPoints, applyAutoAdjustedPath, updateProgramPoint, setPathCollision,
+  removeProgramPoint, renameProgramPath, replaceRobotProgram, replaceProgramPathPoints, applyAutoAdjustedPath, updateProgramPoint, rotateProgramPointLocalZ, setPathCollision,
   appendSurfacePathPoints, appendManualSurfacePoints, setSurfacePathControl, removeSurfacePathPoint, clearSurfacePath, createSurfaceUvPath, createSurfaceProjectionPath, resolveSurfacePath, invalidateSurfacePaths, invalidateSurfaceSolutions,
   type CreateSurfaceUvOptions,
   type PathPlanningSettings, type ProgramPath, type ProgramPoint, type ProgramSnapshot, type RobotProgram, type ProgramStore,
@@ -47,6 +47,10 @@ export function useProgram(modelId: string | null, initialStore?: ProgramStore) 
     pointsForPath(pathId: string): readonly ProgramPoint[] { return getProgramPathPoints(active(), pathId); },
     updatePoint(id: string, snapshot: ProgramSnapshot): ProgramPoint {
       const changed = updateProgramPoint(active(), id, snapshot);
+      commit(changed.program); return changed.value;
+    },
+    rotatePointLocalZ(id: string, expectedRevision: number, snapshot: ProgramSnapshot): ProgramPoint {
+      const changed = rotateProgramPointLocalZ(active(), id, expectedRevision, snapshot);
       commit(changed.program); return changed.value;
     },
     replacePathPoints(pathId: string, snapshots: readonly ProgramSnapshot[], planning?: PathPlanningSettings, collision?: PathCollisionSettings): readonly ProgramPoint[] {
