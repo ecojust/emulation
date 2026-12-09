@@ -58,7 +58,7 @@ export default function SurfaceImportDialog({ onImport, onClose }: SurfaceImport
         {source === 'bus' ? <div className="surface-feedback">
           <strong>内置大巴 · 1:20 演示模型</strong>
           <p>原创大巴网格，车身长 600 mm、宽 125 mm，高 170 mm。为小型机器人缩放并抬高放置；不是实车尺寸或厂商 CAD。</p>
-          <p>导入后可点击车身中部平整侧板生成矩形投影路径，也可在模型属性中调整位置。完整网格会保存在项目内。</p>
+          <p>导入后可选择空 Path 在车身表面手动取点，或创建四角 UV 区域；也可在模型属性中调整位置。完整网格会保存在项目内。</p>
         </div> : <>
         <label className="field-label surface-file-field">模型文件<input type="file" accept=".stl,.obj,.glb" aria-label="模型文件" disabled={busy} onChange={event => choose(event.target.files?.[0])}/></label>
         <p className="field-hint">支持 STL、OBJ、GLB。模型会保存在项目内，重新打开时无需原始文件。</p>

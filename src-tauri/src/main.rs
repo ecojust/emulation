@@ -11,7 +11,6 @@ use emulation_core::{
     grinding::{GrindingRequest, GrindingResult},
     program::ProgramExportRequest,
     surface::{SurfaceRequest, SurfaceResult},
-    projection::{ProjectionRequest, ProjectionResult},
     types::{IkSolution, PlanRequest, PlanResult},
 };
 use emulation_desktop::{
@@ -184,6 +183,74 @@ async fn save_robot_source(
 }
 
 #[tauri::command]
+async fn open_project_package(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<Option<emulation_desktop::project_packages::ProjectPackageFile>, String> {
+    if window.label() != "main" {
+        return Err("项目包只能从本机工作区导入".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(selected) = app
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("导入 emulation 项目包")
+            .add_filter("emulation 项目包", &["epkg"])
+            .blocking_pick_file()
+        else {
+            return Ok(None);
+        };
+        let path = selected.into_path().map_err(|_| "请选择本机项目包文件")?;
+        emulation_desktop::project_packages::read_package(&path).map(Some)
+    })
+    .await
+    .map_err(|_| "项目包选择未能完成")?
+}
+
+#[tauri::command]
+async fn save_project_package(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    request: emulation_desktop::project_packages::SaveProjectPackageRequest,
+) -> Result<Option<emulation_desktop::source_files::SavedSource>, String> {
+    if window.label() != "main" {
+        return Err("项目包只能从本机工作区导出".into());
+    }
+    emulation_desktop::project_packages::validate_name(&request.file_name)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(selected) = app
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("导出 emulation 项目包")
+            .add_filter("emulation 项目包", &["epkg"])
+            .set_file_name(&request.file_name)
+            .blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let path = selected
+            .into_path()
+            .map_err(|_| "请选择本机项目包保存路径")?;
+        if path.extension().is_none() {
+            return Err("请在保存对话框中保留 .epkg 扩展名，避免改变已确认的目标路径".into());
+        }
+        emulation_desktop::project_packages::write_package(&path, &request.bytes)?;
+        Ok(Some(emulation_desktop::source_files::SavedSource {
+            file_name: path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .ok_or("项目包文件名无效")?
+                .to_owned(),
+            path: path.to_string_lossy().into_owned(),
+        }))
+    })
+    .await
+    .map_err(|_| "项目包保存未能完成")?
+}
+
+#[tauri::command]
 async fn preview_program(
     engine: State<'_, Arc<Engine>>,
     request_id: String,
@@ -263,18 +330,6 @@ async fn generate_surface_path(
     {
         Reply::Surface(result) => Ok(result),
         _ => Err("原生表面路径返回类型错误".into()),
-    }
-}
-
-#[tauri::command]
-async fn generate_surface_projection(
-    engine: State<'_, Arc<Engine>>,
-    request_id: String,
-    request: ProjectionRequest,
-) -> Result<ProjectionResult, String> {
-    match engine.submit(request_id, Work::Projection(request))?.await.map_err(|_| "平面投影未完成")?? {
-        Reply::Projection(result) => Ok(result),
-        _ => Err("原生平面投影返回类型错误".into()),
     }
 }
 
@@ -542,13 +597,14 @@ fn main() {
             solve_motion,
             open_robot_sources,
             save_robot_source,
+            open_project_package,
+            save_project_package,
             solve_generic_motion,
             solve_generic_pose_motion,
             inspect_generic_endpoint,
             check_generic_collisions,
             plan_grinding_path,
             generate_surface_path,
-            generate_surface_projection,
             check_collisions,
             check_path_collisions,
             inspect_endpoint,

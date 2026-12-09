@@ -23,7 +23,6 @@ use emulation_core::{
     grinding::{plan_grinding, GrindingRequest, GrindingResult},
     pendant_jog::{jog_step, JogRequest, JogResult},
     surface::{plan_surface, SurfaceRequest, SurfaceResult},
-    projection::{plan_projection, ProjectionRequest, ProjectionResult},
     planner::plan_move_l_with_cancel,
     program::{export_program_with_cancel, ProgramExportRequest, ProgramFile},
     types::{IkSolution, PlanRequest, PlanResult},
@@ -58,7 +57,6 @@ pub enum Work {
     },
     Grinding(GrindingRequest),
     Surface(SurfaceRequest),
-    Projection(ProjectionRequest),
     Jog(JogRequest),
     Export(ProgramExportRequest),
     Collision(CollisionRequest),
@@ -74,7 +72,6 @@ pub enum Reply {
     PathCollision(PathCollisionResult),
     Grinding(GrindingResult),
     Surface(SurfaceResult),
-    Projection(ProjectionResult),
     Jog(JogResult),
     Export(ProgramFile),
     Collision(Vec<CollisionResult>),
@@ -246,7 +243,6 @@ impl Engine {
                         Work::Surface(request) => {
                             Ok(Reply::Surface(plan_surface(&request, &job.cancelled)))
                         }
-                        Work::Projection(request) => Ok(Reply::Projection(plan_projection(&request, &job.cancelled))),
                         Work::Jog(request) => Ok(Reply::Jog(jog_step(&request, &job.cancelled))),
                         Work::Export(request) => {
                             export_program_with_cancel(&request, &job.cancelled)
@@ -560,24 +556,6 @@ mod tests {
             "controlIndices":[0,1,2,3], "sampling":{"mode":"spacing","u":10.,"v":10.},
             "normalSign":1, "maxNormalStepDeg":5., "maxPoints":64
         })).unwrap()
-    }
-
-    #[test]
-    fn projection_worker_returns_native_geometry_and_honors_precancel() {
-        use emulation_core::{projection::ProjectionSettings, surface::SurfaceAnchor};
-        let request = ProjectionRequest {
-            mesh: surface_request().mesh,
-            anchor: SurfaceAnchor { triangle_index: 0, barycentric: [0.5, 0., 0.5] },
-            settings: ProjectionSettings { width_mm: 8., height_mm: 8., u_spacing_mm: 4., v_spacing_mm: 4., offset_mm: 10., reverse_normal: false },
-            max_normal_step_deg: 30., max_points: 256,
-        };
-        let engine = Engine::new();
-        engine.cancel("projection-cancelled");
-        assert!(engine.submit("projection-cancelled".into(), Work::Projection(request.clone())).is_err());
-        let reply = engine.submit("projection-valid".into(), Work::Projection(request)).unwrap().blocking_recv().unwrap().unwrap();
-        let Reply::Projection(ProjectionResult::Success(result)) = reply else { panic!("expected projection geometry"); };
-        assert_eq!(result.points.len(), 9);
-        assert_eq!(result.row_offsets, vec![0, 3, 6]);
     }
 
     #[test]

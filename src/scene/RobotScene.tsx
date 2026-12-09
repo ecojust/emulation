@@ -19,9 +19,6 @@ import { createSurfaceVisual, updateSurfaceVisual, disposeSurfaceVisual, createS
   updateSurfaceRegionVisual, pickSurface, surfaceDiagnostics,
   type SurfaceVisual, type SurfaceRegionVisual, type SceneSurfaceRegion } from './surface-visuals';
 export type { SceneSurfaceRegion } from './surface-visuals';
-import { createSurfaceProjectionVisual, updateSurfaceProjectionVisual,
-  type SurfaceProjectionVisual, type SceneSurfaceProjection } from './projection-visuals';
-export type { SceneSurfaceProjection } from './projection-visuals';
 import "./scene.css";
 
 export interface ScenePath {
@@ -84,7 +81,6 @@ export interface RobotSceneProps {
   surfacePickContextKey?: string | null;
   surfacePickSurfaceId?: string | null;
   surfaceRegion?: SceneSurfaceRegion | null;
-  surfaceProjection?: SceneSurfaceProjection | null;
   onSurfacePick?: (point: SurfacePick) => void;
   onSelectSurface?: (id: string) => void;
 }
@@ -145,7 +141,6 @@ interface SceneState {
   surfaces: Map<string, SurfaceVisual>;
   surfaceRegion: SurfaceRegionVisual;
   surfaceRegionSource: SceneSurfaceRegion | null;
-  surfaceProjection: SurfaceProjectionVisual;
   surfacePickingEnabled: boolean;
   selectedPoint: THREE.Group;
   selectedPointCaption: THREE.Sprite;
@@ -558,7 +553,6 @@ function updateSurfaces(state: SceneState, props: RobotSceneProps): void {
   state.surfaceRegionSource = props.surfaceRegion ?? null;
   state.surfacePickingEnabled = Boolean(props.surfacePickingEnabled);
   updateSurfaceRegionVisual(state.surfaceRegion, props.surfaceRegion, surfaces);
-  updateSurfaceProjectionVisual(state.surfaceProjection, props.surfaceProjection);
   state.renderer.domElement.style.cursor = props.surfacePickingEnabled ? 'crosshair' : '';
   adjustSurfaceClipping(state);
   state.renderer.shadowMap.needsUpdate = true;
@@ -818,8 +812,6 @@ function updateDiagnostics(state: SceneState): void {
   canvas.dataset.surfacePicking = String(state.surfacePickingEnabled);
   canvas.dataset.surfaceRegion = JSON.stringify(state.surfaceRegionSource);
   canvas.dataset.surfaceRegionVisible = String(state.surfaceRegion.root.visible);
-  canvas.dataset.surfaceProjection = JSON.stringify(state.surfaceProjection.source);
-  canvas.dataset.surfaceProjectionVisible = String(state.surfaceProjection.root.visible);
   canvas.dataset.selectedPointId = state.selectedPointId ?? "";
   canvas.dataset.selectedPointPose = state.selectedPoint.visible ? JSON.stringify({
     position: state.selectedPoint.position.toArray().map(value => value / SCALE),
@@ -987,10 +979,9 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
     helper.visible = false;
     scene.add(helper);
     const surfaceRegion = createSurfaceRegionVisual(); scene.add(surfaceRegion.root);
-    const surfaceProjection = createSurfaceProjectionVisual(); scene.add(surfaceProjection.root);
     const local: SceneState = { scene, camera, controls, renderer, robot, ghost, frames, tcp, flange, jointHighlight, selectedJointIndex: null, referenceFrames: new Map(), tools: new Map(), target, path, start, links: [], ghostLinks: [], zeroInverse: [], dirty: true,
       zoomTarget: 1, jogObject, zoneObject, targetObject, manipulatedPointId: null, manipulationTarget: "none", manipulatedZoneId: null, transform, finishDrag: () => {}, draggingPointer: null, dangerZones: new Map(),
-      scenePaths: new Map(), surfaces: new Map(), surfaceRegion, surfaceRegionSource: null, surfaceProjection, surfacePickingEnabled: false, selectedPoint, selectedPointCaption, selectedPointText: "POINT", selectedPointId: null,
+      scenePaths: new Map(), surfaces: new Map(), surfaceRegion, surfaceRegionSource: null, surfacePickingEnabled: false, selectedPoint, selectedPointCaption, selectedPointText: "POINT", selectedPointId: null,
       genericLinks: [], genericFocus: null, genericFocusLocal: null, genericRadius: 1, genericModelId: null, genericJoints: [], robotJoints: [], grid, ground, key };
     const updateTheme = () => applySceneTheme(local);
     updateTheme();
@@ -1431,7 +1422,7 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
 
   useEffect(() => {
     if (state.current) updateSurfaces(state.current, props);
-  }, [props.sceneSurfaces, props.selectedSurfaceId, props.surfaceRegion, props.surfaceProjection, props.surfacePickingEnabled, mounted]);
+  }, [props.sceneSurfaces, props.selectedSurfaceId, props.surfaceRegion, props.surfacePickingEnabled, mounted]);
 
   useEffect(() => {
     const local = state.current;

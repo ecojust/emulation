@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import RobotScene, { type RobotSceneHandle, type SceneSurfaceProjection } from './scene/RobotScene';
+import RobotScene, { type RobotSceneHandle } from './scene/RobotScene';
 import Icon from './ui/Icon';
 import ThemeToggle from './theme/ThemeToggle';
 import PairingDialog, { PendantIcon } from './pendant/PairingDialog';
@@ -48,10 +48,6 @@ import { manualSurfacePickPose } from './surface/manual-picking';
 import { planSurfacePath, surfacePathGeometryReason, type SurfacePathPlan } from './surface/path-planning';
 import SurfaceImportDialog from './surface/SurfaceImportDialog';
 import SurfaceInspector from './surface/SurfaceInspector';
-import SurfaceProjectionPanel from './surface/SurfaceProjectionPanel';
-import { planProjectionPath } from './surface/projection-planning';
-import type { SurfaceGeneratedPoint } from './surface/generation-types';
-import type { SurfaceProjectionSettings } from './surface/projection-types';
 import SurfaceRegionInspector from './surface/SurfaceRegionInspector';
 import SurfaceUvDialog, { type SurfaceUvInput } from './surface/SurfaceUvDialog';
 import { getProgramProfile } from './workspace/program-templates';
@@ -121,10 +117,6 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
   const [surfacePickingPathId, setSurfacePickingPathId] = useState<string | null>(null);
   const [surfaceUvPathId, setSurfaceUvPathId] = useState<string | null>(null);
   const [surfacePreview, setSurfacePreview] = useState<SurfacePathPlan | null>(null);
-  const [projectionSurfaceId, setProjectionSurfaceId] = useState<string | null>(null);
-  const [projectionPick, setProjectionPick] = useState<SurfacePick | null>(null);
-  const [projectionPreview, setProjectionPreview] = useState<SceneSurfaceProjection | null>(null);
-  const projectionSurface = surfaces.find(surface => surface.id === projectionSurfaceId);
   const [surfaceBusy, setSurfaceBusy] = useState(false);
   const surfaceOperation = useRef<AbortController | null>(null);
   const surfacePlanContexts = useRef(new WeakMap<SurfacePathPlan, string>());
@@ -254,7 +246,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
     }) })), [program.paths, program.points, selection, selectedSurfacePath, graph]);
   const displayedScenePaths = surfacePreview ? [...scenePaths, { id: 'surface-preview', name: 'UV 预览', selected: true, points: surfacePreview.geometry.points.map((point, index) => ({ id: 'preview-' + index, name: String(index + 1), pose: point.pose })) }] : scenePaths;
   const manualPickingPath = selectedPath && (!selectedPath.surface && !selectedPath.pointIds.length || selectedPath.surface?.kind === 'manual')
-    && manualPausedPathId !== selectedPath.id && !surfacePickingPathId && !projectionSurfaceId && !surfaceImportOpen && !surfaceUvPathId && !planningPathId ? selectedPath : null;
+    && manualPausedPathId !== selectedPath.id && !surfacePickingPathId && !surfaceImportOpen && !surfaceUvPathId && !planningPathId ? selectedPath : null;
   const pickingPath = program.paths.find(path => path.id === surfacePickingPathId) ?? null;
   const shownRegion = pickingPath?.surface ?? selectedSurfacePath?.surface;
   const sceneSurfaceRegion = shownRegion?.kind === 'region' ? { points: shownRegion.points.map(point => point.pick), controlIndices: shownRegion.points.flatMap((point, index) => shownRegion.controlPointIds.includes(point.id) ? [index] : []), closed: !surfacePickingPathId } : undefined;
@@ -306,7 +298,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
     : !robotPresent ? '请先恢复机器人本体。'
     : homeBusy || closeState !== null ? '正在保存项目。'
     : activeView !== 'scene' || executing || sourceBusy || remoteControl || jogDragging || jogStatus.pending ? '请先结束当前操作。'
-    : removeObject || sourcePathImport || jointExport || jointPreparation || surfaceImportOpen || surfaceUvPathId || projectionSurfaceId || planningPathId || surfacePickingPathId || pendant.dialogOpen ? '请先结束当前编辑或预览操作。'
+    : removeObject || sourcePathImport || jointExport || jointPreparation || surfaceImportOpen || surfaceUvPathId || planningPathId || surfacePickingPathId || pendant.dialogOpen ? '请先结束当前编辑或预览操作。'
     : surfaceMotionReason(selectedPoint.pathId) || (genericModel && !genericChain?.chain ? genericChain?.error || '当前型号缺少运动学链。' : null);
   useEffect(() => {
     if (targetRotationRun.current && (targetRotationRun.current.contextKey !== targetRotationContextKey || targetRotationDisabledReason)) {
@@ -483,7 +475,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
   }
   async function finishNativeClose(discard = false) {
     if (!nativeDesktop || closeAttempt.current.busy) return;
-    surfaceOperation.current?.abort(); setProjectionSurfaceId(null); setProjectionPick(null); setProjectionPreview(null); setSurfaceImportOpen(false); setSurfacePickingPathId(null); setSurfaceUvPathId(null); setSurfacePreview(null);
+    surfaceOperation.current?.abort(); setSurfaceImportOpen(false); setSurfacePickingPathId(null); setSurfaceUvPathId(null); setSurfacePreview(null);
     closeAttempt.current.busy = true; stopExecution(false); stopJog(); clearPreview(); cancelInspections(); sourceOperation.current?.controller?.abort(); sourceOperation.current = null; setSourceBusy(false); setSourcePathImport(null); setJointExport(null); setJointPreparation(null); setPlanningPathId(null); setPlanningPreview(null); setObjectMenu(null); setRemoveObject(null); setCloseState('saving'); setCloseError('');
     pendant.closeDialog();
     await pendant.disconnect();
@@ -568,7 +560,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
     homeOperation.current = true; setHomeBusy(true); setHomeError('');
     const savedView = activeView;
     stopExecution(false); stopJog(); clearPreview(); cancelInspections();
-    surfaceOperation.current?.abort(); setProjectionSurfaceId(null); setProjectionPick(null); setProjectionPreview(null); setSurfaceImportOpen(false); setSurfacePickingPathId(null); setSurfaceUvPathId(null); setSurfacePreview(null);
+    surfaceOperation.current?.abort(); setSurfaceImportOpen(false); setSurfacePickingPathId(null); setSurfaceUvPathId(null); setSurfacePreview(null);
     setPlanningPathId(null); setPlanningPreview(null); setSourcePathImport(null); setJointExport(null); setObjectMenu(null); setZoneDragging(false);
     workspace.setActiveView('scene');
     try {
@@ -585,42 +577,6 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
       workspace.setActiveView(savedView);
     } finally { homeOperation.current = false; if (alive.current) setHomeBusy(false); }
   }
-  function closeProjection() {
-    surfaceOperation.current?.abort(); setProjectionSurfaceId(null); setProjectionPick(null); setProjectionPreview(null);
-  }
-  function openProjection(id: string) {
-    if (executing || sourceBusy || homeBusy || !robotPresent) return;
-    clearPreview(); stopJog(); cancelInspections(); setSurfacePickingPathId(null); setSurfacePreview(null);
-    setProjectionPick(null); setProjectionPreview(null); setProjectionSurfaceId(id);
-    chooseObject({ kind: 'surface', id }); workspace.setActiveView('scene');
-    setMessage('点击模型表面，放置矩形投影平面。');
-  }
-  async function createProjection(points: SurfaceGeneratedPoint[], settings: SurfaceProjectionSettings, signal: AbortSignal) {
-    const surface = surfacesRef.current.find(item => item.id === projectionSurfaceId);
-    if (!surface || !projectionPick || !surface.visible || !robotPresent || surfaceOperation.current || executionRun.current || sourceOperation.current || homeOperation.current || closeAttempt.current.busy || jogDragging || jogStatus.pending) throw new Error('请停止其他操作并重新点选表面。');
-    validateSurfacePickReference(projectionPick, surface);
-    const controller = new AbortController(), abort = () => controller.abort();
-    signal.addEventListener('abort', abort, { once: true }); if (signal.aborted) abort();
-    const context = sceneContextRef.current; surfaceOperation.current = controller; setSurfaceBusy(true); clearPreview(); stopJog(); cancelInspections();
-    try {
-      const result = await planProjectionPath({ points, request: makeGrindingRequest({ targets: [], startJoints: [...displayJoints], clearanceMm: 0, speedMmPerSecond: speed }) }, controller.signal);
-      if (controller.signal.aborted || !alive.current || context !== sceneContextRef.current) throw new Error('场景或机器人姿态已变化，结果已作废。');
-      const samples = result.points.map(point => ({ pose: point.pose, pick: { surfaceId: surface.id, surfaceRevision: surface.revision, ...point.anchor, ...evaluateSurfaceAnchor(surface, point.anchor) } }));
-      const snapshots = result.motion.waypoints.map(point => ({ pose: point.pose, joints: point.joints, configuration: point.configuration, speedMmPerSecond: speed, motionRole: 'process' as const }));
-      const path = program.createProjectionPath(samples, settings, snapshots, surface.name.slice(0, 60) + ' 投影 Path');
-      setProjectionSurfaceId(null); setProjectionPick(null); setProjectionPreview(null); workspace.selectObject({ kind: 'path', id: path.id });
-      setMessage(`已创建 ${path.name}：${samples.length} 个表面目标，首点旋转 ${result.rollAnglesDeg[0]}°。可点击“运行 Path”查看仿真。${result.warnings.join(' ')}`);
-    } finally { signal.removeEventListener('abort', abort); if (surfaceOperation.current === controller) { surfaceOperation.current = null; if (alive.current) setSurfaceBusy(false); } }
-  }
-  useEffect(() => {
-    if (!projectionSurfaceId) return;
-    if (!projectionSurface || !projectionSurface.visible || projectionPick && projectionPick.surfaceRevision !== projectionSurface.revision) closeProjection();
-  }, [projectionSurface, projectionSurfaceId, projectionPick]);
-  useEffect(() => {
-    if (!projectionSurfaceId) return;
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') closeProjection(); };
-    window.addEventListener('keydown', escape); return () => window.removeEventListener('keydown', escape);
-  }, [projectionSurfaceId]);
   function surfaceEdit(action: () => void) {
     if (executing || sourceOperation.current || closeAttempt.current.busy || homeOperation.current) return;
     try { clearPreview(); stopJog(); cancelInspections(); setSurfacePreview(null); action(); }
@@ -677,14 +633,6 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
         program.appendManualSurfacePoints(path.id, [{ pose: worldPointToPath(graph, path.id, pose), pick }]);
         setMessage('已添加路径点，Z 轴沿点击三角面的法向。继续点击模型添加，完成后可求解路径。');
       } catch (error) { setMessage(error instanceof Error ? error.message : '模型取点失败。'); }
-      return;
-    }
-    if (projectionSurfaceId && !projectionPick && !executing && !sourceBusy) {
-      try {
-        const surface = surfacesRef.current.find(item => item.id === projectionSurfaceId);
-        if (!surface || !surface.visible || pick.surfaceId !== surface.id) return;
-        validateSurfacePickReference(pick, surface); setProjectionPick(pick); setMessage('已选中表面，可调整矩形尺寸和点间距。');
-      } catch (cause) { setMessage(cause instanceof Error ? cause.message : '表面拾取失败。'); }
       return;
     }
     if (!surfacePickingPathId || executing || sourceBusy || homeOperation.current || closeAttempt.current.busy) return;
@@ -864,13 +812,12 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
     if (JSON.stringify(selection) === JSON.stringify(next)) return;
     clearPreview(); stopJog(); cancelInspections(); setMessage('');
     if (surfacePickingPathId && !(next.kind === 'path' && next.id === surfacePickingPathId) && !(next.kind === 'surface-point' && program.paths.find(path => path.id === surfacePickingPathId)?.surface?.points.some(point => point.id === next.id))) setSurfacePickingPathId(null);
-    if (projectionSurfaceId && !(next.kind === 'surface' && next.id === projectionSurfaceId)) closeProjection();
     workspace.selectObject(next);
   }
   function changeWorkspaceView(next: WorkspaceView) {
     if (executionRun.current && next === 'program') return;
     if (next === activeView) return;
-    setEndpointPreview(null); stopJog(); setZoneDragging(false); setSurfacePickingPathId(null); closeProjection();
+    setEndpointPreview(null); stopJog(); setZoneDragging(false); setSurfacePickingPathId(null); surfaceOperation.current?.abort();
     workspace.setActiveView(next);
   }
   function changeView(next: View) { stopJog(); setZoneDragging(false); setView(next); setViewRevision(value => value + 1); }
@@ -1285,7 +1232,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
         <div className="object-panel-header"><h2>{activeView === 'program' ? '模块文件' : '场景对象'}</h2><button type="button" className="icon-button" aria-label={leftCollapsed ? '展开左侧面板' : '折叠左侧面板'} onClick={() => workspace.setLeftCollapsed(value => !value)}><Icon name={leftCollapsed ? 'chevron-right' : 'chevron-left'} size={16}/></button></div>
         <div className="object-panel-content" aria-hidden={leftCollapsed} inert={leftCollapsed}>
           {activeView === 'program' ? <ModuleList files={documents.files} activeFileId={documents.project.activeFileId} disabled={!documents.ready || sourceBusy || executing} onSelectFile={id => documents.selectFile(id)}/> : <SceneObjectTree robotPresent={robotPresent} robotName={activeName} joints={displayJoints} robotParent={graph.robotBase.parent} frames={graph.frames} tools={graph.tools}
-            paths={program.paths.map(path => ({ ...path, parent: pathAttachment(graph, path.id).parent }))} points={program.points} zones={zones} surfaces={surfaces} onImportSurface={() => { closeProjection(); setSurfacePickingPathId(null); setSurfaceImportOpen(true); }}
+            paths={program.paths.map(path => ({ ...path, parent: pathAttachment(graph, path.id).parent }))} points={program.points} zones={zones} surfaces={surfaces} onImportSurface={() => { surfaceOperation.current?.abort(); setSurfacePickingPathId(null); setSurfaceImportOpen(true); }}
             invalidZoneIds={zoneConfiguration.errors.map(error => error.id)} selection={selection} executingPointId={execution.phase === 'running' ? execution.pointId : null}
             disabled={executing || sourceBusy} canAddZone={workspace.canAddZone} onSelect={chooseObject} onContextMenu={setObjectMenu} onReparent={reparentObject}
             onRestoreRobot={restoreProjectRobot} onAddFrame={addReferenceFrame} onAddTool={addTool} onAddPath={createPath}
@@ -1299,7 +1246,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
           <RobotScene ref={sceneHandle} initialCamera={initialScene?.camera} robotPresent={robotPresent} model={model} joints={visibleJoints} urdfModel={genericModel ?? undefined} urdfJoints={visibleJoints}
             targetPose={selectedSurfacePoint && selectedSurfacePath ? pathPointToWorld(graph, selectedSurfacePath.id, selectedSurfacePoint.pose) : selectedPointWorld} path={surfacePreview?.motion.path ?? planningPreview?.path ?? EMPTY_PATH}
             showFrames={showFrames} view={view} viewRevision={viewRevision}
-            sceneSurfaces={surfaces} selectedSurfaceId={selectedSurface?.id} surfaceProjection={projectionPreview} surfacePickingEnabled={Boolean(manualPickingPath || surfacePickingPathId || projectionSurfaceId && !projectionPick) && !executing && !sourceBusy && !remoteControl && !homeBusy && closeState === null && activeView === 'scene'} surfacePickContextKey={manualPickingPath?.id ?? surfacePickingPathId ?? projectionSurfaceId} surfacePickSurfaceId={projectionSurfaceId ?? pickingPath?.surface?.surfaceId ?? manualPickingPath?.surface?.surfaceId} surfaceRegion={sceneSurfaceRegion} onSurfacePick={addSurfacePick} onSelectSurface={id => chooseObject({ kind: 'surface', id })}
+            sceneSurfaces={surfaces} selectedSurfaceId={selectedSurface?.id} surfacePickingEnabled={Boolean(manualPickingPath || surfacePickingPathId) && !executing && !sourceBusy && !remoteControl && !homeBusy && closeState === null && activeView === 'scene'} surfacePickContextKey={manualPickingPath?.id ?? surfacePickingPathId} surfacePickSurfaceId={pickingPath?.surface?.surfaceId ?? manualPickingPath?.surface?.surfaceId} surfaceRegion={sceneSurfaceRegion} onSurfacePick={addSurfacePick} onSelectSurface={id => chooseObject({ kind: 'surface', id })}
             jogEnabled={robotPresent && !remoteControl && !homeBusy && selection.kind === 'robot' && activeView === 'scene' && jogEnabled && !executing && !sourceBusy && !poseError}
             jogMode={jogMode} jogSpace={jogSpace} jogPending={jogStatus.pending} jogResetRevision={jogResetRevision}
             onJogStart={beginJog} onJogMove={pose => jogController.current?.update(pose)} onJogEnd={() => setJogDragging(false)}
@@ -1327,10 +1274,9 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
         {execution.message && <div className={'execution-status execution-' + execution.phase} role="status" aria-label="程序运行状态" data-run-path-id={execution.pathId ?? ''} data-run-phase={execution.phase} data-run-point-id={execution.pointId ?? ''} data-run-line={execution.line} data-run-cycle={execution.cycle}><span>{execution.message}</span>{executing && <button type="button" className="copy-button" onClick={() => stopExecution()}><Icon name="stop" size={13}/>停止运行</button>}</div>}
       </section>
 
-      <aside className="control-panel" aria-label="对象属性" aria-hidden={activeView !== 'scene'} inert={activeView !== 'scene'}>{projectionSurface && <SurfaceProjectionPanel key={projectionSurface.id} surface={projectionSurface} pick={projectionPick} contextKey={planningContextKey} disabled={executing || sourceBusy || remoteControl || homeBusy || closeState !== null}
-          onPreview={setProjectionPreview} onCreate={createProjection} onRepick={() => { setProjectionPick(null); setProjectionPreview(null); }} onClose={closeProjection}/>}
+      <aside className="control-panel" aria-label="对象属性" aria-hidden={activeView !== 'scene'} inert={activeView !== 'scene'}>
         <fieldset disabled={executing || sourceBusy || remoteControl} className="inspector-fieldset">
-        {selectedSurface && <SurfaceInspector surface={selectedSurface} disabled={executing || sourceBusy} onNameChange={name => editSurface(selectedSurface.id, { name })} onVisibleChange={visible => editSurface(selectedSurface.id, { visible })} onPoseChange={pose => editSurface(selectedSurface.id, { pose })} onProject={() => openProjection(selectedSurface.id)} onFocus={() => sceneHandle.current?.focusSurface(selectedSurface.id)} onRemove={() => setRemoveObject({ kind: 'surface', id: selectedSurface.id, modelId: activeModelId })}/>}
+        {selectedSurface && <SurfaceInspector surface={selectedSurface} disabled={executing || sourceBusy} onNameChange={name => editSurface(selectedSurface.id, { name })} onVisibleChange={visible => editSurface(selectedSurface.id, { visible })} onPoseChange={pose => editSurface(selectedSurface.id, { pose })} onFocus={() => sceneHandle.current?.focusSurface(selectedSurface.id)} onRemove={() => setRemoveObject({ kind: 'surface', id: selectedSurface.id, modelId: activeModelId })}/>}
         {selection.kind === 'robot' && !robotPresent && <div className="robot-absent"><h2>机器人本体已删除</h2><p>参考坐标系、工具、路径与模块文件仍保留。</p><button type="button" className="copy-button" onClick={restoreProjectRobot}>恢复本项目机器人</button></div>}
         {selection.kind === 'robot' && robotPresent && <><RobotInspector name={activeName} model={genericModel ? null : model} urdf={genericModel?.description} pose={currentPose} joints={displayJoints}
           drafts={genericModel ? catalogDraft : jointDraft} limits={limits} euler={currentPose ? quaternionToEulerZYX(currentPose.orientation) : null}

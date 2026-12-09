@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { Raycaster, DoubleSide, BufferGeometry, Float32BufferAttribute, Mesh, MeshBasicMaterial, Vector3 } from 'three';
 import { BUILTIN_BUS, builtinBusDemoPick, createBuiltinBus } from '../src/surface/builtin-bus';
 import { surfaceWorldMesh, validateSceneSurface, validateSurfacePickReference } from '../src/surface/validation';
-import { planSurfaceProjectionReference } from '../src/surface/projection-reference';
 
 describe('original built-in coach workpiece', () => {
   it('creates independent, serializable millimetre meshes with stable valid normals and anchors', () => {
@@ -39,18 +38,4 @@ describe('original built-in coach workpiece', () => {
     } finally { geometry.dispose(); material.dispose(); }
   });
 
-  it('projects the default 60 x 40 mm demonstration rectangle onto twelve actual bus anchors', () => {
-    const surface = createBuiltinBus(), anchor = builtinBusDemoPick(surface);
-    const result = planSurfaceProjectionReference({ mesh: surfaceWorldMesh(surface), anchor,
-      settings: { widthMm: 60, heightMm: 40, uSpacingMm: 20, vSpacingMm: 20, offsetMm: 30, reverseNormal: false },
-      maxNormalStepDeg: 30, maxPoints: 256 });
-    expect(result.status).toBe('success');
-    if (result.status !== 'success') throw new Error(result.message);
-    expect(result.points).toHaveLength(12); expect(result.rowOffsets).toHaveLength(3);
-    for (const point of result.points) {
-      expect(point.pose.position[0]).toBeCloseTo(382.5);
-      expect(point.normal).toEqual([1, 0, 0]);
-      expect(() => validateSurfacePickReference({ ...anchor, ...point.anchor, position: point.pose.position, normal: point.normal }, surface)).not.toThrow();
-    }
-  });
 });

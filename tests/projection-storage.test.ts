@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { decodeProjectPackage, encodeProjectPackage } from '../src/projects/package';
 import { createSimulationProject, validateSimulationProject } from '../src/projects/schema';
 import { createFrameGraph } from '../src/workspace/frame-graph';
 import { createPathModule } from '../src/workspace/path-module';
@@ -60,12 +61,13 @@ describe('standalone projected surface paths', () => {
     expect(changed.paths[0].surface?.invalidated).toBe(true);
     expect(() => validateSurfacePath({ ...program.paths[0].surface, source: { pathId: 'invented', revision: 0 } })).toThrow('不能引用');
   });
-  it('roundtrips projected metadata and clears stale mesh solutions during project loading', () => {
+  it('preserves legacy projected metadata in projects and epkg and clears stale mesh solutions during loading', async () => {
     const { program } = built(), project = createSimulationProject('Projection', ID);
     project.scene.surfaces = [surface];
     project.scene.models[ID] = { robotPresent: true, joints: snapshots[0].joints, graph: createFrameGraph(ID), program };
     const restored = validateSimulationProject(JSON.parse(JSON.stringify(project)));
     expect(restored.scene.models[ID].program).toEqual(program);
+    expect(await decodeProjectPackage(await encodeProjectPackage(restored))).toEqual(restored);
     const deleted = structuredClone(project); deleted.scene.surfaces = [];
     const stale = validateSimulationProject(deleted).scene.models[ID].program;
     expect(stale.paths[0].surface?.invalidated).toBe(true); expect(stale.points).toEqual([]);

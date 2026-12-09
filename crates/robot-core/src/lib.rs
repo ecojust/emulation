@@ -17,7 +17,6 @@ pub mod planner;
 pub mod program;
 pub mod types;
 pub mod surface;
-pub mod projection;
 
 pub use types::*;
 

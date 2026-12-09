@@ -4,6 +4,7 @@
 
 | 记录 | 状态 | 用户目标 | 当前结果与下一步 |
 | --- | --- | --- | --- |
+| [2026-12-09-010](2026-12-09-010.md) | in_progress | 添加 .epkg、先处理PR并移除矩形投影后提交 master | PR16已合并b361162；epkg及矩形投影移除已整合，最终验证进行中。 |
 | [2026-12-09-009](2026-12-09-009.md) | blocked | Path碰撞元素、Z旋转与连续robconf一键规划并发布 | 自动规划及可选工具检查已推送5c44221；最终199原生、6UI及构建通过，GitHub Actions账单／额度阻止正式安装验收，v0.8.0未发布。 |
 | [2026-12-09-008](2026-12-09-008.md) | completed | Path运行可选择机器人及外部模型参与碰撞检测 | [PR #21](https://github.com/ecojust/emulation/pull/21)已合并d19924a；128 TS、39 Rust、4开发＋2生产UI及构建通过；新版发布因Actions账单限制阻塞，见007。 |
 | [2026-12-09-007](2026-12-09-007.md) | blocked | 发布手动模型取点新版 | PR #20/#21已合并，最终候选d19924a；正式Check/Desktop被GitHub付款/额度限制阻止，待用户恢复Actions后同源重跑；latest仍v0.7.1。 |
@@ -13,7 +14,7 @@
 | [2026-12-09-003](2026-12-09-003.md) | completed | 移除模型导入面数等硬限制 | [草稿PR #18](https://github.com/ecojust/emulation/pull/18)已推送；86 TS、24 Rust、1真实UI及构建通过，未合并／发布。 |
 | [2026-12-09-002](2026-12-09-002.md) | in_progress | 发布矩形投影功能新版 | 准备v0.8.0与PR #17合并，等待正式同源检查和安装验收。 |
 | [2026-12-09-001](2026-12-09-001.md) | completed | 内置大巴、单面矩形投影与连续robtarget Path | [草稿PR #17](https://github.com/ecojust/emulation/pull/17)已推送；构建、1903 TS＋新增原生集成、154 Rust、5开发＋1生产UI通过，大巴15点实际播放完成；未合并/发布。 |
-| [2026-11-17-001](2026-11-17-001.md) | completed | Path点局部坐标系及默认Z轴旋转 | [PR #16](https://github.com/ecojust/emulation/pull/16)已在独立分支解决与master冲突；合并后88项定向测试、5开发＋2生产UI及构建通过，待主agent推送并合并；未发布。 |
+| [2026-11-17-001](2026-11-17-001.md) | completed | Path点局部坐标系及默认Z轴旋转 | [PR #16](https://github.com/ecojust/emulation/pull/16)已解决冲突并合并master／b361162；88项定向测试、5开发＋2生产UI及构建通过，未发布。 |
 | [2026-11-16-004](2026-11-16-004.md) | completed | 发布新版供用户测试 | PR #15已合并master，v0.7.1公开为latest（7de7d85）；172 Rust、1865 TS、76＋20 UI及ARM／Windows实装通过，5项公共资产下载校验一致。 |
 | [2026-11-16-003](2026-11-16-003.md) | completed | RobotStudio同型号精度及Joint导出优化 | PR #15已合并并随v0.7.1发布；按最终RAPID数值原生重算，P007最大差0.00000763°，正式同源验证及公共下载证据见004。 |
 | [2026-11-16-002](2026-11-16-002.md) | completed | 合并并发布新版本 | #13／#14已合并master／4ac115e，v0.7.0公开为latest；172 Rust、1847 TS、75＋19 UI及ARM／Windows实装通过，5项公共资产校验一致。 |

@@ -3,7 +3,7 @@ import { Quaternion, Vector3 } from 'three';
 import type { SimulationProject } from '../../src/projects/schema';
 import type { SceneSurface } from '../../src/surface/types';
 import { validateSceneSurface } from '../../src/surface/validation';
-import { bodyCanvas, bodyPose, observeBrowser, openWorkspace } from './workspace-helpers';
+import { bodyCanvas, bodyPose, createPath, observeBrowser, openWorkspace } from './workspace-helpers';
 import { waitForProjectScene } from './project-helpers';
 
 async function readSurface(page: Page, projectId: string): Promise<SceneSurface> {
@@ -20,7 +20,7 @@ async function readSurface(page: Page, projectId: string): Promise<SceneSurface>
   }), projectId);
 }
 
-test('repairs OBJ normals opposed to winding, persists the mesh and projects real surface picks after reopening', async ({ page }) => {
+test('repairs OBJ normals opposed to winding, persists the mesh and records real manual surface picks after reopening', async ({ page }) => {
   test.setTimeout(120_000);
   const errors = observeBrowser(page);
   await openWorkspace(page);
@@ -71,17 +71,14 @@ test('repairs OBJ normals opposed to winding, persists the mesh and projects rea
   };
   await expect.poll(async () => (await surfaceView())?.triangles).toBe(2);
   await expect.poll(async () => (await surfaceView())?.projected.length ?? 0).toBeGreaterThanOrEqual(8);
-  await page.getByRole('button', { name: '矩形投影路径', exact: true }).click();
-  const panel = page.getByRole('region', { name: '矩形投影路径', exact: true });
-  for (const [label, value] of [['平面宽度', 10], ['平面高度', 8], ['横向点间距', 4], ['纵向点间距', 4]] as const) {
-    await panel.getByRole('spinbutton', { name: label, exact: true }).fill(String(value));
-  }
+  await expect(page.getByRole('button', { name: '矩形投影路径', exact: true })).toHaveCount(0);
+  const pathId = await createPath(page);
   const anchor = (await surfaceView()).projected.find((value: { triangleIndex: number; barycentric: number[] }) =>
     value.triangleIndex === 0 && value.barycentric.every(n => Math.abs(n - 1 / 3) < 1e-5));
   expect(anchor).toBeTruthy();
   await page.mouse.click(anchor.x, anchor.y);
-  await expect(bodyCanvas(page)).toHaveAttribute('data-surface-picking', 'false');
-  await expect(panel.getByRole('status', { name: '投影网格状态', exact: true })).toHaveAttribute('data-projection-points', '12', { timeout: 30_000 });
-  await expect(panel.getByRole('alert')).toHaveCount(0);
+  const inspector = page.locator(`[data-surface-path-id="${pathId}"]`);
+  await expect(inspector.getByLabel('表面点列表').locator('li')).toHaveCount(1);
+  await expect(page.locator(`[data-object-kind="path"][data-object-id="${pathId}"]`)).toHaveClass(/selected/);
   expect(errors).toEqual([]);
 });

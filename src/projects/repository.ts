@@ -65,8 +65,10 @@ export class IndexedDbProjectBackend implements ProjectBackend {
           if (request.result === undefined) {
             const count = store.count();
             count.onsuccess = () => {
-              if (count.result >= PROJECT_LIMITS.projects) { error = new Error('项目数量已达128个，请先删除不需要的项目。'); tx.abort(); }
-              else { store.put(result!); summaries.put(projectSummary(result!)); }
+              try {
+                if (count.result >= PROJECT_LIMITS.projects) throw new Error('项目数量已达128个，请先删除不需要的项目。');
+                store.put(result!); summaries.put(projectSummary(result!));
+              } catch (cause) { error = cause; tx.abort(); }
             };
           } else { store.put(result); summaries.put(projectSummary(result)); }
         } catch (cause) { error = cause; tx.abort(); }
@@ -80,16 +82,23 @@ export class IndexedDbProjectBackend implements ProjectBackend {
     const db = await this.open();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(['projects', 'summaries', 'meta'], 'readwrite'), meta = tx.objectStore('meta');
-      const check = meta.get('legacy-imported');
+      const check = meta.get('legacy-imported'); let error: unknown;
       check.onsuccess = () => {
-        if (check.result === true) return;
-        if (project) {
-          const projects = tx.objectStore('projects'), count = projects.count();
-          count.onsuccess = () => { if (count.result >= PROJECT_LIMITS.projects) tx.abort(); else { projects.add(project); tx.objectStore('summaries').add(projectSummary(project)); meta.put(true, 'legacy-imported'); } };
-        } else meta.put(true, 'legacy-imported');
+        try {
+          if (check.result === true) return;
+          if (project) {
+            const projects = tx.objectStore('projects'), count = projects.count();
+            count.onsuccess = () => {
+              try {
+                if (count.result >= PROJECT_LIMITS.projects) throw new Error('项目数量已达128个，请先删除不需要的项目。');
+                projects.add(project); tx.objectStore('summaries').add(projectSummary(project)); meta.put(true, 'legacy-imported');
+              } catch (cause) { error = cause; tx.abort(); }
+            };
+          } else meta.put(true, 'legacy-imported');
+        } catch (cause) { error = cause; tx.abort(); }
       };
       tx.oncomplete = () => resolve();
-      tx.onabort = () => reject(tx.error ?? new Error('旧草稿迁移未完成，原草稿未修改。'));
+      tx.onabort = () => reject(error ?? tx.error ?? new Error('旧草稿迁移未完成，原草稿未修改。'));
       tx.onerror = () => {};
     });
   }
@@ -122,6 +131,16 @@ export class ProjectRepository {
   async create(name: string, modelId: string): Promise<SimulationProject> {
     const project = createSimulationProject(name, modelId);
     await this.backend.change(project.id, current => { if (current) throw new Error('项目标识已存在。'); return project; });
+    return project;
+  }
+  /** Every import is an independent copy; internal scene/source IDs remain project-local. */
+  async importProject(raw: unknown): Promise<SimulationProject> {
+    const valid = validateSimulationProject(raw), now = new Date().toISOString();
+    const project: SimulationProject = { ...valid, id: crypto.randomUUID(), createdAt: now, updatedAt: now, revision: 0 };
+    await this.backend.change(project.id, current => {
+      if (current) throw new Error('项目标识已存在，未覆盖原项目，请重新导入。');
+      return project;
+    });
     return project;
   }
   private async update(id: string, change: (current: SimulationProject) => SimulationProject): Promise<SimulationProject> {

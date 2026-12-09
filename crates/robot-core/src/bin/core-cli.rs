@@ -11,7 +11,6 @@ use emulation_core::{
     kinematics, model, planner,
     pendant_jog::{jog_step, JogRequest},
     surface::{plan_surface, SurfaceRequest},
-    projection::{plan_projection, ProjectionRequest},
     types::{JointAngles, PlanRequest, Pose},
 };
 use serde::Deserialize;
@@ -53,7 +52,6 @@ enum Command {
     Surface {
         request: SurfaceRequest,
     },
-    Projection { request: ProjectionRequest },
     PendantJog { request: JogRequest },
     GenericInspect {
         request: GenericEndpointRequest,
@@ -103,9 +101,6 @@ fn execute(command: Command) -> Result<Value, String> {
         Command::Surface { request } => {
             serde_json::to_value(plan_surface(&request, &AtomicBool::new(false)))
                 .map_err(|e| e.to_string())
-        }
-        Command::Projection { request } => {
-            serde_json::to_value(plan_projection(&request, &AtomicBool::new(false))).map_err(|e| e.to_string())
         }
         Command::PendantJog { request } => {
             serde_json::to_value(jog_step(&request, &AtomicBool::new(false))).map_err(|e| e.to_string())

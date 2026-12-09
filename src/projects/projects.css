@@ -4,6 +4,7 @@
 .project-home-brand { display:flex; align-items:center; gap:12px; color:var(--accent) }
 .project-home-brand strong { display:block; font-size:22px; letter-spacing:-.5px; color:var(--text) }
 .project-home-brand span { display:block; font-size:11px; color:var(--muted); margin-top:3px }
+.project-home-header-actions { display:flex; align-items:center; gap:10px; flex-wrap:wrap; justify-content:flex-end }
 .project-home button { display:inline-flex; align-items:center; justify-content:center; gap:7px; border:1px solid var(--border-subtle); border-radius:7px; padding:9px 13px; background:var(--surface); color:var(--text-secondary) }
 .project-home button:hover:not(:disabled) { border-color:var(--accent-border); background:var(--surface-subtle) }
 .project-home button:disabled { opacity:.5 }
@@ -32,6 +33,7 @@
 .project-empty p { margin-bottom:24px }
 .project-error { color:var(--danger); background:var(--surface-subtle); border:1px solid var(--danger-border); padding:12px; border-radius:6px; margin-bottom:16px; overflow-wrap:anywhere }
 .project-error button { margin-left:12px }
+.project-notice { color:var(--text-secondary); background:var(--surface-subtle); border:1px solid var(--border-subtle); padding:12px; border-radius:6px; margin:0 0 16px; overflow-wrap:anywhere }
 .project-modal-backdrop { position:fixed; inset:0; z-index:200; background:var(--backdrop); display:flex; align-items:center; justify-content:center; padding:24px }
 .project-modal { background:var(--surface); border-radius:12px; width:460px; max-width:100%; max-height:100%; overflow:auto; padding:24px; box-shadow:0 18px 70px var(--shadow-color) }
 .project-modal header { display:flex; align-items:center; justify-content:space-between; margin-bottom:23px }
@@ -46,4 +48,4 @@
 .project-home .theme-toggle { min-height:34px; font-size:11px; border-color:var(--border); color:var(--text-secondary) }
 .project-home .theme-toggle:hover { background:var(--surface-hover); border-color:var(--border-strong) }
 .project-error,.project-model-error { background:var(--danger-soft) }
-@media(max-width:600px) { .project-home-actions { gap:6px } .project-home .theme-toggle { padding:8px } .project-home .theme-toggle>span { display:none } }
+@media(max-width:600px) { .project-home-header { gap:16px; flex-wrap:wrap } .project-home-actions,.project-home-header-actions { gap:6px } .project-home .theme-toggle { padding:8px } .project-home .theme-toggle>span { display:none } }

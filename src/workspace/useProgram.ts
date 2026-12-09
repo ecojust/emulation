@@ -3,12 +3,12 @@ import { getProgramProfile } from './program-templates';
 import {
   captureProgramPointToPath, createProgramPath, createProgramPathFromSnapshots, createProgramStore, getProgramPathPoints, removeProgramPath,
   removeProgramPoint, renameProgramPath, replaceRobotProgram, replaceProgramPathPoints, applyAutoAdjustedPath, updateProgramPoint, rotateProgramPointLocalZ, setPathCollision,
-  appendSurfacePathPoints, appendManualSurfacePoints, setSurfacePathControl, removeSurfacePathPoint, clearSurfacePath, createSurfaceUvPath, createSurfaceProjectionPath, resolveSurfacePath, invalidateSurfacePaths, invalidateSurfaceSolutions,
+  appendSurfacePathPoints, appendManualSurfacePoints, setSurfacePathControl, removeSurfacePathPoint, clearSurfacePath, createSurfaceUvPath, resolveSurfacePath, invalidateSurfacePaths, invalidateSurfaceSolutions,
   type CreateSurfaceUvOptions,
   type PathPlanningSettings, type ProgramPath, type ProgramPoint, type ProgramSnapshot, type RobotProgram, type ProgramStore,
 } from './program';
 import type { PathCollisionSettings } from './path-collision-settings';
-import type { SurfacePathPoint, SurfacePathSample, SurfaceProjectionPathSettings, SurfaceUvSettings } from './surface-path';
+import type { SurfacePathPoint, SurfacePathSample, SurfaceUvSettings } from './surface-path';
 
 const NO_POINTS: readonly ProgramPoint[] = Object.freeze([]);
 const NO_PATHS: readonly ProgramPath[] = Object.freeze([]);
@@ -74,9 +74,6 @@ export function useProgram(modelId: string | null, initialStore?: ProgramStore) 
     clearSurfacePath(pathId: string): void { commit(clearSurfacePath(active(), pathId)); },
     createUvPath(sourcePathId: string, expectedRevision: number, samples: readonly SurfacePathSample[], settings: SurfaceUvSettings, options?: CreateSurfaceUvOptions): ProgramPath {
       const changed = createSurfaceUvPath(active(), sourcePathId, expectedRevision, samples, settings, options); commit(changed.program); return changed.value;
-    },
-    createProjectionPath(samples: readonly SurfacePathSample[], settings: SurfaceProjectionPathSettings, snapshots: readonly ProgramSnapshot[], name?: string): ProgramPath {
-      const changed = createSurfaceProjectionPath(active(), samples, settings, snapshots, name); commit(changed.program); return changed.value;
     },
     resolveSurfacePath(pathId: string, expectedRevision: number, snapshots: readonly ProgramSnapshot[]): readonly ProgramPoint[] {
       const changed = resolveSurfacePath(active(), pathId, expectedRevision, snapshots); commit(changed.program); return changed.value;

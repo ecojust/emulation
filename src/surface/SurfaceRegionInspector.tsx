@@ -45,7 +45,7 @@ export default function SurfaceRegionInspector({ path, surfaceName, selectedPoin
   const controls = region?.controlPointIds ?? [];
   const canGenerate = region?.kind === 'region' && controls.length === 4 && !disabled && !staleReason && !picking;
   return <section className="surface-region-inspector" aria-label="表面区域" data-surface-path-id={path.id}>
-    <div className="field-heading"><h3>{region?.kind === 'manual' ? '手动取点路径' : region?.kind === 'projection' ? '矩形投影路径' : region?.kind === 'uv' ? 'UV 加工路径' : '表面区域'}</h3><small>{region?.points.length ?? 0} 点</small></div>
+    <div className="field-heading"><h3>{region?.kind === 'manual' ? '手动取点路径' : region?.kind === 'projection' ? '历史投影路径' : region?.kind === 'uv' ? 'UV 加工路径' : '表面区域'}</h3><small>{region?.points.length ?? 0} 点</small></div>
     {surfaceName && <p className="field-hint">工件：{surfaceName}</p>}
     {region && region.kind !== 'region' ? <>
       <p className="field-hint">{region.resolvedRevision === region.revision ? '已保存表面目标及对应机器人姿态。运行前仍会检查整条运动路径。' : '表面目标尚未完成机器人姿态求解，暂不能运行或转换为程序。'}</p>
