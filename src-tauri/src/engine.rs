@@ -428,6 +428,7 @@ mod tests {
             clearance_mm: 1.,
             speed_mm_per_second: 100.,
             allow_detours: false,
+            auto_adjust: false, check_robot: true, collision_meshes: vec![],
         }
     }
 

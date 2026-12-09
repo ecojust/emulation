@@ -7,7 +7,6 @@ import type { Mat4, RobotId } from './types';
 
 export const CONTACT_EPSILON_MM = 1e-6;
 const MAX_TRIANGLES = 500_000;
-const VERTEX_KEY_STRIDE = MAX_TRIANGLES * 3 + 1;
 const RAY_DIRECTIONS = [
   new Vector3(1, 0.3713906763541037, 0.7135814171270493).normalize(),
   new Vector3(-0.519697, 1, 0.291731).normalize(),
@@ -23,13 +22,13 @@ export interface CollisionMesh {
 export interface CollisionMeshModel { readonly modelId: RobotId; readonly links: readonly CollisionMesh[] }
 
 /** No welding or hole repair: these checks describe the supplied triangles as they are. */
-function hasClosedOrientedTopology(geometry: BufferGeometry): boolean {
+function hasClosedOrientedTopology(geometry: BufferGeometry, maximumTriangles = MAX_TRIANGLES): boolean {
   const position = geometry.getAttribute('position');
   const indices = geometry.index;
   const count = indices?.count ?? position?.count ?? 0;
-  if (!position || position.itemSize !== 3 || count === 0 || count % 3 !== 0 || count / 3 > MAX_TRIANGLES) throw new Error('机器人三角网格数量或顶点格式无效');
+  if (!position || position.itemSize !== 3 || count === 0 || count % 3 !== 0 || count / 3 > maximumTriangles) throw new Error('机器人三角网格数量或顶点格式无效');
   const vertices = new Map<string, number>();
-  const edges = new Map<number, { count: number; balance: number }>();
+  const edges = new Map<string, { count: number; balance: number }>();
   const triangle = new Triangle(), edge1 = new Vector3(), edge2 = new Vector3();
   const ids = [0, 0, 0], points = [triangle.a, triangle.b, triangle.c];
   let closed = true;
@@ -49,7 +48,7 @@ function hasClosedOrientedTopology(geometry: BufferGeometry): boolean {
     if (area <= 1e-12) { closed = false; continue; }
     for (let edge = 0; edge < 3; edge++) {
       const a = ids[edge], b = ids[(edge + 1) % 3];
-      const key = Math.min(a, b) * VERTEX_KEY_STRIDE + Math.max(a, b);
+      const key = `${Math.min(a, b)},${Math.max(a, b)}`;
       const previous = edges.get(key);
       if (previous) { previous.count++; previous.balance += a < b ? 1 : -1; }
       else edges.set(key, { count: 1, balance: a < b ? 1 : -1 });
@@ -61,10 +60,18 @@ function hasClosedOrientedTopology(geometry: BufferGeometry): boolean {
 
 /** Millimetre geometry. `closed=false` can require uncertainty; true never bypasses topology checks. */
 export function buildCollisionMesh(geometry: BufferGeometry, closed?: boolean): CollisionMesh {
+  return buildMesh(geometry, closed, MAX_TRIANGLES);
+}
+
+/** Imported models have no triangle-count cap. Topology remains independently checked. */
+export function buildImportedCollisionMesh(geometry: BufferGeometry): CollisionMesh {
+  return buildMesh(geometry, undefined, Infinity);
+}
+function buildMesh(geometry: BufferGeometry, closed: boolean | undefined, maximumTriangles: number): CollisionMesh {
   const copy = geometry.clone();
   copy.clearGroups();
   copy.setDrawRange(0, Infinity);
-  const verifiedClosed = hasClosedOrientedTopology(copy);
+  const verifiedClosed = hasClosedOrientedTopology(copy, maximumTriangles);
   copy.computeBoundingBox();
   return { geometry: copy, closed: verifiedClosed && closed !== false, bvh: new MeshBVH(copy, { strategy: SAH, targetLeafSize: 8 }) };
 }
@@ -149,7 +156,9 @@ function rayIntersectsBounds(bounds: Box3, origin: Vector3, direction: Vector3):
 }
 
 /** Row-major rigid placement in mm; detects actual triangle contact before solid containment. */
-export function inspectMeshZone(mesh: CollisionMesh, localToWorld: Mat4, zone: DangerZone): MeshContact {
+export function inspectMeshZone(mesh: CollisionMesh, localToWorld: Mat4, zone: DangerZone, cancel: () => boolean = () => false): MeshContact {
+  const check = () => { if (cancel()) throw new Error('干涉检查已取消。'); };
+  check();
   if (!zone.enabled) return 'clear';
   const world = new Matrix4().set(...localToWorld as Parameters<Matrix4['set']>);
   const inverse = rigidInverse(localToWorld);
@@ -159,8 +168,9 @@ export function inspectMeshZone(mesh: CollisionMesh, localToWorld: Mat4, zone: D
   if (!mesh.geometry.boundingBox!.intersectsBox(localBounds)) return 'clear';
   const triangle = new Triangle(), edge1 = new Vector3(), edge2 = new Vector3();
   const surface = mesh.bvh.shapecast({
-    intersectsBounds: bounds => bounds.intersectsBox(localBounds),
+    intersectsBounds: bounds => { check(); return bounds.intersectsBox(localBounds); },
     intersectsTriangle: local => {
+      check();
       if (edge1.subVectors(local.b, local.a).cross(edge2.subVectors(local.c, local.a)).length() <= 1e-12) return false;
       triangle.a.copy(local.a).applyMatrix4(world);
       triangle.b.copy(local.b).applyMatrix4(world);
@@ -180,8 +190,9 @@ export function inspectMeshZone(mesh: CollisionMesh, localToWorld: Mat4, zone: D
   for (const direction of RAY_DIRECTIONS) {
     let crossings = 0, ambiguous = false;
     mesh.bvh.shapecast({
-      intersectsBounds: bounds => rayIntersectsBounds(bounds, origin, direction),
+      intersectsBounds: bounds => { check(); return rayIntersectsBounds(bounds, origin, direction); },
       intersectsTriangle: local => {
+      check();
         triangleBounds.makeEmpty().expandByPoint(local.a).expandByPoint(local.b).expandByPoint(local.c);
         if (!rayIntersectsBounds(triangleBounds, origin, direction)) return false;
         edge1.subVectors(local.b, local.a); edge2.subVectors(local.c, local.a);

@@ -1,4 +1,6 @@
 import type { JointAngles, Pose, RobConf } from '../robot/types';
+import { relativePose } from './frame-graph';
+import { validatePathCollisionSelection, type PathCollisionSelection } from './path-collision';
 import { getProgramProfile, PROGRAM_MODEL_IDS } from './program-templates';
 import { SURFACE_PATH_LIMITS, validateSurfacePath, validateSurfacePathSample, validateSurfaceUvSettings, validateSurfaceProjectionPathSettings, type SurfaceProjectionPathSettings, type SurfacePathData, type SurfacePathPoint, type SurfacePathSample, type SurfaceUvSettings } from './surface-path';
 
@@ -17,7 +19,20 @@ export interface ProgramPoint extends ProgramSnapshot {
   readonly pathId: string;
   readonly revision: number;
 }
-export interface PathPlanningSettings { readonly kind: 'grinding'; readonly clearanceMm: number }
+export interface PathPlanningSettings {
+  readonly kind: 'grinding';
+  readonly clearanceMm: number;
+  readonly autoAdjust?: boolean;
+  readonly collision?: PathCollisionSelection;
+}
+export function validatePathPlanningSettings(value: unknown): PathPlanningSettings {
+  const planning = value as PathPlanningSettings | null;
+  if (!planning || planning.kind !== 'grinding' || !Number.isFinite(planning.clearanceMm) || planning.clearanceMm < 0 || planning.clearanceMm > 1000
+    || planning.autoAdjust !== undefined && typeof planning.autoAdjust !== 'boolean') throw new Error('路径规划设置无效。');
+  return Object.freeze({ kind: 'grinding', clearanceMm: planning.clearanceMm,
+    ...(planning.autoAdjust === undefined ? {} : { autoAdjust: planning.autoAdjust }),
+    ...(planning.collision === undefined ? {} : { collision: validatePathCollisionSelection(planning.collision) }) });
+}
 export interface ProgramPath {
   readonly id: string;
   readonly name: string;
@@ -92,7 +107,7 @@ function update(program: RobotProgram, patch: Partial<Omit<RobotProgram, 'modelI
   return Object.freeze({ ...program, ...patch, revision: program.revision + 1 });
 }
 function pathObject(id: string, name: string, pointIds: readonly string[], planning?: PathPlanningSettings, surface?: SurfacePathData): ProgramPath {
-  return Object.freeze({ id, name, pointIds: Object.freeze([...pointIds]), ...(planning ? { planning: Object.freeze({ ...planning }) } : {}), ...(surface ? { surface } : {}) });
+  return Object.freeze({ id, name, pointIds: Object.freeze([...pointIds]), ...(planning ? { planning: validatePathPlanningSettings(planning) } : {}), ...(surface ? { surface } : {}) });
 }
 function pathName(name: string): string {
   const trimmed = name.trim();
@@ -192,13 +207,47 @@ export function replaceProgramPathPoints(program: RobotProgram, pathId: string, 
   if (!path) throw new Error('路径已不存在。');
   if (path.surface) throw new Error('表面路径必须通过表面目标专用求解保存，不能覆盖原始表面位姿。');
   if (!snapshots.length || snapshots.length > 256) throw new Error('路径需包含1至256个目标点。');
-  if (planning && (planning.kind !== 'grinding' || !Number.isFinite(planning.clearanceMm) || planning.clearanceMm < 0 || planning.clearanceMm > 1000)) throw new Error('路径规划间距无效。');
+  if (planning) validatePathPlanningSettings(planning);
   snapshots.forEach(snapshot => cloneSnapshot(program.modelId, snapshot));
   let changed = update(program, { points: Object.freeze(program.points.filter(point => point.pathId !== pathId)),
     paths: Object.freeze(program.paths.map(item => item.id === pathId ? pathObject(item.id, item.name, [], planning) : item)) });
   const points: ProgramPoint[] = [];
   for (const snapshot of snapshots) { const next = captureProgramPointToPath(changed, pathId, snapshot); changed = next.program; points.push(next.value); }
   return { program: changed, value: Object.freeze(points) };
+}
+
+/** One transaction adjusts only local Z orientation and joint configuration of existing targets. */
+export function applyAutoAdjustedPath(program: RobotProgram, pathId: string, snapshots: readonly ProgramSnapshot[], planning: PathPlanningSettings): ProgramChange<readonly ProgramPoint[]> {
+  const path = program.paths.find(item => item.id === pathId);
+  if (!path) throw new Error('路径已不存在。');
+  const settings = validatePathPlanningSettings(planning);
+  if (path.surface?.kind === 'region' || path.surface?.invalidated) throw new Error('点选区域或过期表面路径不能自动调整。');
+  const targets = path.surface?.points ?? resolveProgramPathPoints(path, program.points);
+  if (!targets.length || targets.length !== snapshots.length || snapshots.length > 256) throw new Error('自动调整必须完整对应原路径的每个目标点。');
+  const cloned = snapshots.map((snapshot, index) => {
+    const value = cloneSnapshot(program.modelId, snapshot), original = targets[index].pose;
+    const rotation = relativePose(original, value.pose).orientation;
+    if (value.pose.position.some((v, axis) => Math.abs(v - original.position[axis]) > 1e-6)
+      || Math.hypot(rotation[1], rotation[2]) > 1e-7) throw new Error('自动调整只能绕目标局部 Z 轴旋转，不能改变位置或法向。');
+    if (!settings.autoAdjust && !samePhysicalPose(original, value.pose, 1e-6)) throw new Error('保持姿态规划不能改写原始目标姿态。');
+    if (index > 0 && value.motionRole === 'transfer') throw new Error('自动调整不能添加绕行或转移点。');
+    return cloneSnapshot(program.modelId, { ...value, pose: { position: original.position, orientation: value.pose.orientation },
+      ...(path.surface ? { motionRole: 'process' as const } : {}) });
+  });
+  if (!path.surface) {
+    const originals = resolveProgramPathPoints(path, program.points);
+    const points = Object.freeze(cloned.map((snapshot, index) => Object.freeze({ ...originals[index], ...snapshot, revision: originals[index].revision + 1 })));
+    const replacements = new Map(points.map(point => [point.id, point]));
+    return { program: update(program, { points: Object.freeze(program.points.map(point => replacements.get(point.id) ?? point)),
+      paths: Object.freeze(program.paths.map(item => item.id === pathId ? pathObject(item.id, item.name, item.pointIds, settings) : item)) }), value: points };
+  }
+  const { resolvedRevision: _resolved, ...geometry } = path.surface;
+  const surface = validateSurfacePath({ ...geometry, revision: geometry.revision + 1,
+    points: geometry.points.map((point, index) => ({ ...point, pose: cloned[index].pose })) });
+  // No intermediate program is published. resolveSurfacePath also checks UV source revisions.
+  const staged = update(program, { points: Object.freeze(program.points.filter(point => point.pathId !== pathId)),
+    paths: Object.freeze(program.paths.map(item => item.id === pathId ? pathObject(item.id, item.name, [], settings, surface) : item)) });
+  return resolveSurfacePath(staged, pathId, surface.revision, cloned);
 }
 
 export interface SurfacePathContext {

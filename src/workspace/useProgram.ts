@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { getProgramProfile } from './program-templates';
 import {
   captureProgramPointToPath, createProgramPath, createProgramPathFromSnapshots, createProgramStore, getProgramPathPoints, removeProgramPath,
-  removeProgramPoint, renameProgramPath, replaceRobotProgram, replaceProgramPathPoints, updateProgramPoint,
+  removeProgramPoint, renameProgramPath, replaceRobotProgram, replaceProgramPathPoints, applyAutoAdjustedPath, updateProgramPoint,
   appendSurfacePathPoints, appendManualSurfacePoints, setSurfacePathControl, removeSurfacePathPoint, clearSurfacePath, createSurfaceUvPath, createSurfaceProjectionPath, resolveSurfacePath, invalidateSurfacePaths, invalidateSurfaceSolutions,
   type CreateSurfaceUvOptions,
   type PathPlanningSettings, type ProgramPath, type ProgramPoint, type ProgramSnapshot, type RobotProgram, type ProgramStore,
@@ -50,6 +50,9 @@ export function useProgram(modelId: string | null, initialStore?: ProgramStore) 
     },
     replacePathPoints(pathId: string, snapshots: readonly ProgramSnapshot[], planning?: PathPlanningSettings): readonly ProgramPoint[] {
       const changed = replaceProgramPathPoints(active(), pathId, snapshots, planning); commit(changed.program); return changed.value;
+    },
+    applyAutoAdjustedPath(pathId: string, snapshots: readonly ProgramSnapshot[], planning: PathPlanningSettings): readonly ProgramPoint[] {
+      const changed = applyAutoAdjustedPath(active(), pathId, snapshots, planning); commit(changed.program); return changed.value;
     },
     removePoint(id: string): void { commit(removeProgramPoint(active(), id)); },
     removePath(id: string): void { commit(removeProgramPath(active(), id)); },

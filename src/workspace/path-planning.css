@@ -24,3 +24,7 @@
 .path-planning-dialog.is-preview .path-planning-body { padding:10px 15px; max-height:45vh }
 .path-planning-dialog.is-preview>footer { padding:11px 15px }
 .path-planning-dialog.is-preview .planning-result { margin-top:8px }
+
+.path-planning-dialog fieldset { margin:14px 0; padding:10px; border:1px solid var(--border-subtle); border-radius:5px; font-size:12px }
+.path-planning-dialog fieldset input { accent-color:var(--text-secondary); margin-right:7px }
+.path-planning-dialog>footer { flex-wrap:wrap }

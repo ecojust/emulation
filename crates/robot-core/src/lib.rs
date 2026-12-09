@@ -8,6 +8,7 @@ pub mod generic_kinematics;
 pub mod generic_planner;
 pub mod generic_pose_planner;
 pub mod grinding;
+pub mod grinding_collision;
 pub mod kinematics;
 pub mod math;
 pub mod model;

@@ -2,7 +2,7 @@ import catalog from '../catalog/catalog.json';
 import { validateSourceProject, type SourceProject } from '../programming/documents';
 import { composePose, normalizePose, pathPointToWorld, pathWorldPose, referenceWorldPose, robotBaseWorldPose, toolTcpWorldPose, toolWorldPose, type Attachment, type FrameGraph, type FrameParent } from '../workspace/frame-graph';
 import { getProgramProfile } from '../workspace/program-templates';
-import { assertSurfacePathProgram, normalizeSurfacePathReferences, type RobotProgram } from '../workspace/program';
+import { assertSurfacePathProgram, normalizeSurfacePathReferences, validatePathPlanningSettings, type RobotProgram } from '../workspace/program';
 import { validateSurfacePath } from '../workspace/surface-path';
 import type { SceneSurface } from '../surface/types';
 import { validateSceneSurfaces, validateSurfacePickReference } from '../surface/validation';
@@ -70,7 +70,7 @@ function validateProgram(raw: unknown, id: string): RobotProgram {
   const refs = new Set<string>(), points = new Map(raw.points.map((point: any) => [point.id, point]));
   for (const path of raw.paths) {
     projectName(path.name); requireValue(Array.isArray(path.pointIds), '路径点列表');
-    if (path.planning !== undefined) requireValue(path.planning?.kind === 'grinding' && Number.isFinite(path.planning.clearanceMm) && path.planning.clearanceMm >= 0 && path.planning.clearanceMm <= 1000, '打磨设置');
+    if (path.planning !== undefined) validatePathPlanningSettings(path.planning);
     for (const pointId of path.pointIds) { const point = points.get(pointId) as any; requireValue(point && point.pathId === path.id && !refs.has(pointId), '路径点引用'); refs.add(pointId); }
   }
   requireValue(refs.size === points.size, '孤立路径点');

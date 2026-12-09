@@ -17,11 +17,12 @@ import ProjectModelLoader from './projects/ProjectModelLoader';
 import { validateProjectModelWorld, type ProjectScene, type ProjectModelScene } from './projects/schema';
 import SceneFrameInspector, { AttachmentSelector, PoseEditor, PoseReadout } from './workspace/SceneFrameInspector';
 import ToolInspector from './workspace/ToolInspector';
-import PathPlanningDialog from './workspace/PathPlanningDialog';
+import PathPlanningDialog, { type PathPlanningInput } from './workspace/PathPlanningDialog';
+import { pathCollisionMeshes } from './workspace/path-collision';
 import { useFrameGraph } from './workspace/useFrameGraph';
 import { activeToolTcpPose, baseFlangeToWorldTcp, worldTcpToBaseFlange, robotBaseWorldPose, referenceWorldPose, pathAttachment, pathWorldPose, pathPointToWorld, worldPointToPath, toolWorldPose, toolTcpWorldPose, composePose, relativePose, identityPose, type FrameObjectRef, type FrameParent } from './workspace/frame-graph';
 import { planGrindingPath } from './robot/grinding';
-import type { GrindingRequest, GrindingInput, GrindingSuccess } from './robot/grinding-types';
+import type { GrindingRequest, GrindingSuccess } from './robot/grinding-types';
 import { buildGenericCollisionBodies } from './scene/robot-collision-bounds';
 import SceneObjectMenu from './workspace/SceneObjectMenu';
 import ObjectRemovalDialog from './workspace/ObjectRemovalDialog';
@@ -921,26 +922,40 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
     return { ...input, robot, basePose, toolPose, toolRadiusMm, zones: zoneConfiguration.validZones };
   }
   function openPathPlanning(pathId: string) {
-    if (!robotPresent || executing || sourceBusy || closeState !== null || !program.paths.some(path => path.id === pathId && !path.surface)) return;
+    if (!robotPresent || executing || sourceBusy || closeState !== null || !program.paths.some(path => path.id === pathId && path.surface?.kind !== 'region')) return;
     clearPreview(); stopJog(); cancelInspections(); setObjectMenu(null); workspace.selectObject({ kind: 'path', id: pathId });
-    setPlanningPreview(null); setPlanningPathId(pathId);
+    setManualPausedPathId(pathId); setSurfacePickingPathId(null); setPlanningPreview(null); setPlanningPathId(pathId);
   }
-  function applyGrindingPath(result: GrindingSuccess, input: GrindingInput) {
+  function applyGrindingPath(result: GrindingSuccess, input: PathPlanningInput) {
     if (!robotPresent || !planningPathId || executing || sourceBusy || sourceOperation.current || closeAttempt.current.busy || !program.paths.some(path => path.id === planningPathId)) throw new Error('当前正在执行其他操作，请结束后重新规划。');
+    const path = program.paths.find(path => path.id === planningPathId)!;
+    if (path.surface) { const reason = surfacePathGeometryReason(path, graph, surfaces); if (reason) throw new Error(reason); }
     const snapshots = result.waypoints.map(point => ({ pose: worldPointToPath(graph, planningPathId, point.pose), joints: point.joints,
-      configuration: point.configuration, speedMmPerSecond: input.speedMmPerSecond, motionRole: point.kind }));
-    program.replacePathPoints(planningPathId, snapshots, { kind: 'grinding', clearanceMm: input.clearanceMm });
+      configuration: point.configuration, speedMmPerSecond: input.speedMmPerSecond, motionRole: path.surface ? 'process' as const : point.kind }));
+    const settings = { kind: 'grinding' as const, clearanceMm: input.clearanceMm, collision: input.collision, autoAdjust: input.autoAdjust };
+    const originals = program.pointsForPath(planningPathId);
+    const sameTargets = originals.length === input.targets.length && originals.every((point, index) => {
+      const pose = pathPointToWorld(graph, planningPathId, point.pose), target = input.targets[index];
+      return pose.position.every((value, axis) => Math.abs(value - target.position[axis]) < 1e-6) && quaternionDistanceDeg(pose.orientation, target.orientation) < 1e-4;
+    });
+    if (path.surface || input.autoAdjust && sameTargets) program.applyAutoAdjustedPath(planningPathId, snapshots, settings);
+    else program.replacePathPoints(planningPathId, snapshots, settings);
     workspace.selectObject({ kind: 'path', id: planningPathId }); setPlanningPreview(null);
-    setMessage('已按各目标点的位置和姿态应用连续路径。运行时将按当前基座、工具和禁入区重新验证整条运动。');
+    setMessage(input.autoAdjust ? '已一键更新整条 Path 的姿态和连续 robconf。运行时将重新检查当前姿态到首点及全部路径段。' : '已应用连续路径。运行时将按当前场景及所选碰撞模型重新验证整条运动。');
   }
   async function planPointSegment(start: JointAngles, point: ProgramPoint, signal: AbortSignal): Promise<PlannedLeg> {
     if (needsFramedPlanning(point.pathId)) {
       const path = program.paths.find(item => item.id === point.pathId);
       const result = await planGrindingPath(makeGrindingRequest({ startJoints: start, targets: [point.pose],
         orientation: null, allowDetours: false,
-        clearanceMm: path?.planning?.clearanceMm ?? 0, speedMmPerSecond: point.speedMmPerSecond }), signal);
+        clearanceMm: path?.planning?.clearanceMm ?? 0, speedMmPerSecond: point.speedMmPerSecond,
+        checkRobot: path?.planning?.collision?.robot ?? true, collisionMeshes: pathCollisionMeshes(path?.planning?.collision ?? { robot: true, surfaceIds: [] }, surfaces) }), signal);
       if (result.status !== 'success') throw new Error(result.message);
       const target = result.waypoints.at(-1)!;
+      if (path?.planning?.autoAdjust && (target.joints.some((value, axis) => Math.abs(value - point.joints[axis]) > .001)
+        || Boolean(point.configuration && (!target.configuration || point.configuration.some((value, axis) => value !== target.configuration![axis]))))) {
+        throw new Error('当前起点无法连续到达已规划 robtarget 配置，请先定位到路径首点或重新规划；未改写路径配置。');
+      }
       return { path: result.path, durationSeconds: result.durationSeconds, resolvedTarget: { joints: target.joints, pose: target.pose } };
     }
     if (genericModel) {
@@ -1269,12 +1284,20 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
       onGenerate={generateSurfaceUv} summarize={result => ({ pointCount: result.geometry.points.length, rowCount: result.geometry.rowOffsets.length, lengthMm: result.motion.lengthMm, maxRegularSpacingErrorMm: result.geometry.maxRegularSpacingErrorMm, maxOrientationStepDeg: result.geometry.maxOrientationStepDeg, warnings: ['已完成连续逆解和当前禁入区检查；工具方向随表面法向连续变化。', '边界末段可以短于设定间距。曲面点之间使用直线 MoveL 连接，连接段可能离面；尚未检查与工件的接触碰撞。'] })} onPreview={setSurfacePreview} onApply={applySurfaceUv} onClose={() => { setSurfaceUvPathId(null); setSurfacePreview(null); }}/>}
     {planningPathId && program.paths.some(path => path.id === planningPathId) && <PathPlanningDialog key={activeModelId + ':' + planningPathId}
       pathName={program.paths.find(path => path.id === planningPathId)!.name} modelName={activeName}
-      initialTargets={program.pointsForPath(planningPathId).map(point => pathPointToWorld(graph, planningPathId, point.pose))}
+      initialTargets={(program.paths.find(path => path.id === planningPathId)?.surface?.points ?? program.pointsForPath(planningPathId)).map(point => pathPointToWorld(graph, planningPathId, point.pose))}
+      autoAdjustSupported={!genericModel} surfaceOptions={surfaces} initialCollision={program.paths.find(path => path.id === planningPathId)?.planning?.collision}
+      targetsReadOnly={Boolean(program.paths.find(path => path.id === planningPathId)?.surface)}
       contextKey={planningContextKey}
-      onPlan={(input, signal) => planGrindingPath(makeGrindingRequest({ ...input, startJoints: [...displayJoints] as JointAngles, allowDetours: true }), signal)}
+      onPlan={(input, signal) => {
+        const path = program.paths.find(path => path.id === planningPathId)!;
+        if (path.surface) { const reason = surfacePathGeometryReason(path, graph, surfaces); if (reason) throw new Error(reason); }
+        const { collision, ...motion } = input;
+        return planGrindingPath(makeGrindingRequest({ ...motion, startJoints: [...displayJoints] as JointAngles, allowDetours: !input.autoAdjust && !path.surface,
+          checkRobot: collision.robot, collisionMeshes: pathCollisionMeshes(collision, surfaces) }), signal);
+      }}
       onPreview={setPlanningPreview} onApply={applyGrindingPath} onClose={() => { setPlanningPathId(null); setPlanningPreview(null); }}/>}
     {closeState === null && objectMenu && <SceneObjectMenu x={objectMenu.x} y={objectMenu.y} trigger={objectMenu.trigger} label={objectMenu.kind === 'path' ? 'Path 右键菜单' : objectMenu.kind === 'target' ? '目标点右键菜单' : sceneRemovalLabel(objectMenu.kind).replace(/^删除/, '') + '右键菜单'} onClose={() => setObjectMenu(null)} actions={objectMenu.kind === 'path' ? [
-      { label: '路径规划', icon: 'route', disabled: !robotPresent || executing || sourceBusy || Boolean(program.paths.find(path => path.id === objectMenu.id)?.surface), onSelect: () => openPathPlanning(objectMenu.id) },
+      { label: '路径规划', icon: 'route', disabled: !robotPresent || executing || sourceBusy || program.paths.find(path => path.id === objectMenu.id)?.surface?.kind === 'region', onSelect: () => openPathPlanning(objectMenu.id) },
       { label: '点选区域', icon: 'target', disabled: executing || sourceBusy || Boolean(program.paths.find(path => path.id === objectMenu.id)?.surface && program.paths.find(path => path.id === objectMenu.id)?.surface?.kind !== 'region'), onSelect: () => beginSurfacePicking(objectMenu.id) },
       { label: '生成 UV 加工路径', icon: 'path', disabled: !robotPresent || executing || sourceBusy || program.paths.find(path => path.id === objectMenu.id)?.surface?.kind !== 'region', onSelect: () => openSurfaceUv(objectMenu.id) },
       { label: '运行', icon: 'play', disabled: Boolean(pathRunDisabledReason(objectMenu.id)), title: pathRunDisabledReason(objectMenu.id) ?? undefined, onSelect: () => void runPath(objectMenu.id) },

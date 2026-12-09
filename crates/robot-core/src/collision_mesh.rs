@@ -116,7 +116,62 @@ fn cancelled(cancel: &AtomicBool) -> Result<(), String> {
     }
 }
 
+fn check_cancel<F: FnMut() -> bool>(cancel: &mut F) -> Result<(), String> {
+    if cancel() { Err("干涉检查已取消。".into()) } else { Ok(()) }
+}
+
 impl TriangleMesh {
+    /// Imported world-space triangles use their original f64 coordinates and have
+    /// no model-size cap. Exact shared edges determine whether volume is defined.
+    pub(crate) fn from_positions<F: FnMut() -> bool>(positions: &[f64], cancel: &mut F) -> Result<Self, String> {
+        check_cancel(cancel)?;
+        if positions.is_empty() || positions.len() % 9 != 0 {
+            return Err("碰撞模型必须包含完整三角面。".into());
+        }
+        let count = positions.len() / 9;
+        let mut triangles = Vec::with_capacity(count);
+        let mut vertices: HashMap<[u64; 3], usize> = HashMap::new();
+        let mut edges: HashMap<(usize, usize), (usize, i64)> = HashMap::new();
+        for (index, raw) in positions.chunks_exact(9).enumerate() {
+            if index % 256 == 0 { check_cancel(cancel)?; }
+            let mut points = [[0.; 3]; 3];
+            let mut ids = [0; 3];
+            for vertex in 0..3 {
+                let mut key = [0; 3];
+                for axis in 0..3 {
+                    let value = raw[vertex * 3 + axis];
+                    if !value.is_finite() || value.abs() > 1_000_000. {
+                        return Err("碰撞模型包含无效世界坐标。".into());
+                    }
+                    key[axis] = if value == 0. { 0 } else { value.to_bits() };
+                    points[vertex][axis] = value;
+                }
+                let next = vertices.len();
+                ids[vertex] = *vertices.entry(key).or_insert(next);
+            }
+            if norm(&cross(&sub(&points[1], &points[0]), &sub(&points[2], &points[0]))) <= 1e-12 {
+                return Err("碰撞模型包含退化三角面。".into());
+            }
+            for edge in 0..3 {
+                let (a, b) = (ids[edge], ids[(edge + 1) % 3]);
+                let entry = edges.entry((a.min(b), a.max(b))).or_default();
+                entry.0 += 1;
+                entry.1 += if a < b { 1 } else { -1 };
+            }
+            triangles.push(Triangle::new(points));
+        }
+        let mut closed_oriented = true;
+        for (index, edge) in edges.values().enumerate() {
+            if index % 512 == 0 { check_cancel(cancel)?; }
+            closed_oriented &= edge.0 == 2 && edge.1 == 0;
+        }
+        drop(vertices); drop(edges);
+        let mut order: Vec<_> = (0..count).collect();
+        let mut nodes = Vec::with_capacity(count / 2);
+        build_node(&triangles, &mut order, 0, &mut nodes, cancel)?;
+        check_cancel(cancel)?;
+        Ok(Self { triangles, order, nodes, closed_oriented })
+    }
     pub(crate) fn from_stl(bytes: &[u8], cancel: &AtomicBool) -> Result<Self, String> {
         Self::from_stl_scaled(bytes, &[1.; 3], cancel)
     }
@@ -194,7 +249,7 @@ impl TriangleMesh {
         drop(edges);
         let mut order: Vec<_> = (0..count).collect();
         let mut nodes = Vec::with_capacity(count / 2);
-        build_node(&triangles, &mut order, 0, &mut nodes, cancel)?;
+        build_node(&triangles, &mut order, 0, &mut nodes, &mut || cancel.load(Ordering::Relaxed))?;
         cancelled(cancel)?;
         Ok(Self {
             triangles,
@@ -205,7 +260,11 @@ impl TriangleMesh {
     }
 
     pub(crate) fn query(&self, query: &QueryBox, cancel: &AtomicBool) -> Result<Contact, String> {
-        cancelled(cancel)?;
+        self.query_cancellable(query, &mut || cancel.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn query_cancellable<F: FnMut() -> bool>(&self, query: &QueryBox, cancel: &mut F) -> Result<Contact, String> {
+        check_cancel(cancel)?;
         let world_half: Vec3 = std::array::from_fn(|axis| {
             (0..3)
                 .map(|i| query.axes[i][axis].abs() * (query.half[i] + CONTACT_EPSILON_MM))
@@ -220,7 +279,7 @@ impl TriangleMesh {
         }
         let mut stack = vec![0];
         while let Some(index) = stack.pop() {
-            cancelled(cancel)?;
+            check_cancel(cancel)?;
             let node = &self.nodes[index];
             if !node.bounds.overlaps(&bounds) {
                 continue;
@@ -232,7 +291,7 @@ impl TriangleMesh {
                     let triangle = &self.triangles[self.order[position]];
                     if triangle.bounds.overlaps(&bounds) && triangle_intersects_box(triangle, query)
                     {
-                        cancelled(cancel)?;
+                        check_cancel(cancel)?;
                         return Ok(Contact::Hit);
                     }
                 }
@@ -262,7 +321,7 @@ impl TriangleMesh {
                 confirmations += 1;
             }
         }
-        cancelled(cancel)?;
+        check_cancel(cancel)?;
         Ok(if confirmations < 2 {
             Contact::Uncertain
         } else if classification == Some(true) {
@@ -272,16 +331,16 @@ impl TriangleMesh {
         })
     }
 
-    fn ray_crossings(
+    fn ray_crossings<F: FnMut() -> bool>(
         &self,
         origin: &Vec3,
         direction: &Vec3,
-        cancel: &AtomicBool,
+        cancel: &mut F,
     ) -> Result<Option<i32>, String> {
         let mut stack = vec![0];
         let mut crossings = 0;
         while let Some(index) = stack.pop() {
-            cancelled(cancel)?;
+            check_cancel(cancel)?;
             let node = &self.nodes[index];
             if !node.bounds.ray_intersects(origin, direction) {
                 continue;
@@ -305,18 +364,18 @@ impl TriangleMesh {
     }
 }
 
-fn build_node(
+fn build_node<F: FnMut() -> bool>(
     triangles: &[Triangle],
     order: &mut [usize],
     start: usize,
     nodes: &mut Vec<Node>,
-    cancel: &AtomicBool,
+    cancel: &mut F,
 ) -> Result<usize, String> {
-    cancelled(cancel)?;
+    check_cancel(cancel)?;
     let mut bounds = Bounds::empty();
     for (index, &triangle) in order.iter().enumerate() {
         if index % 512 == 0 {
-            cancelled(cancel)?;
+            check_cancel(cancel)?;
         }
         bounds.add(&triangles[triangle].bounds.min);
         bounds.add(&triangles[triangle].bounds.max);
@@ -341,7 +400,7 @@ fn build_node(
                 .total_cmp(&triangles[b].centroid(axis))
                 .then(a.cmp(&b))
         });
-        cancelled(cancel)?;
+        check_cancel(cancel)?;
         let (left, right) = order.split_at_mut(middle);
         let children = [
             build_node(triangles, left, start, nodes, cancel)?,
@@ -593,7 +652,7 @@ mod tests {
         );
         let d = 1. / 3_f64.sqrt();
         assert_eq!(
-            mesh.ray_crossings(&[0.; 3], &[d; 3], &idle).unwrap(),
+            mesh.ray_crossings(&[0.; 3], &[d; 3], &mut || idle.load(Ordering::Relaxed)).unwrap(),
             None,
             "vertex rays must retry, not count three adjacent faces"
         );

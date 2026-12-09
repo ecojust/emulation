@@ -300,6 +300,19 @@ export async function runNativeUiSmoke(request: PlanRequest, show: (result: Plan
       zones: [{ id: 'grinding-blocked', enabled: true, centerMm: grindingBase.position, sizeMm: [4000, 4000, 4000] }],
     } });
     if (blocked.status !== 'failure' || blocked.code !== 'collision' || 'path' in blocked) throw new Error('Native grinding IPC accepted an obstructed approach or returned a partial path');
+    stage = 'auto-path-planner';
+    const autoTool:Pose={position:[80,0,20],orientation:[1,0,0,0]};
+    const autoSeed:JointAngles=[0,20,-30,0,40,0];
+    const autoRequest:GrindingRequest={...grindingRequest,autoAdjust:true,checkRobot:false,orientation:null,
+      basePose:{position:[0,0,0],orientation:[1,0,0,0]},toolPose:autoTool,startJoints:autoSeed,clearanceMm:0,
+      targets:[0,0.25,0.5].map(q1=>composePose(forwardKinematics(getRobotModel(request.modelId),[q1,20,-30,0,40,0]).pose,autoTool)),
+      zones:[{id:'auto-roll-obstacle',enabled:true,centerMm:forwardKinematics(getRobotModel(request.modelId),autoSeed).pose.position,sizeMm:[4,4,4]}],
+      collisionMeshes:[{id:'distant-mesh',positions:[10000,10000,10000,10001,10000,10000,10000,10001,10000]}],allowDetours:false};
+    const autoResult=validateGrindingResult(await invoke<GrindingResult>('plan_grinding_path',{requestId:crypto.randomUUID(),request:autoRequest}),autoRequest);
+    if(autoResult.status!=='success'||autoResult.waypoints.length!==3
+      || quaternionDistanceDeg(autoResult.waypoints[0].pose.orientation,autoRequest.targets[0].orientation)<1
+      || autoResult.waypoints.some(point=>point.configuration?.[3]!==autoResult.waypoints[0].configuration?.[3]))throw new Error('Native auto path IPC did not rescue collision with continuous local-Z adjusted robtargets');
+    nativeEvidence.autoPath={targets:autoResult.waypoints.length,checkedIntervals:autoResult.checkedIntervals,rollCollisionRescued:true,continuousConfiguration:true,startsAtFirstTarget:true};
     nativeEvidence.grinding = { samples: grinding.path.length, waypoints: grinding.waypoints.length, checkedIntervals: grinding.checkedIntervals,
       worldBase: grindingBase, flangeToTcp: grindingTool, targetPosesPreserved: true, continuousConfigurations: true, startPreserved: true, blockedApproachRejected: true };
     stage = 'bundled-model';
