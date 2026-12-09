@@ -221,7 +221,7 @@ fn sequential_backtracking_replaces_the_middle_candidate_without_changing_the_fi
     let mut input = request("backtracking"); input.check_robot = false; input.check_tool = true;
     input.tool_pose = Pose { position: [80., 0., 20.], ..ID };
     let middle = tcp(&input, &READY);
-    let mut first = middle; first.position[0] -= 40.;
+    let mut first = middle; first.position[0] -= 40.; first.position[1] -= 1.;
     let mut last = middle; last.position[1] += 20.;
     input.targets = vec![first, middle, last];
     // Block the original tool flange at B/C, and the +15-degree flange at C.
