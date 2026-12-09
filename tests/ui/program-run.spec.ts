@@ -258,8 +258,16 @@ test('a Path point context menu positions the recorded joints with stoppable vie
   // Keep the same controlled clock through completion: resumed virtual RAF
   // delivery can lag a wall-clock assertion on software-rendered CI workers.
   await page.clock.runFor(1500);
-  await expectBodyJoints(page, point.joints, .001);
   await expect(runState(page)).toHaveAttribute('data-run-phase', 'complete');
+  // Completion updates React state; the scene effect and its diagnostics need
+  // a subsequent RAF. A paused clock cannot supply that frame during wall-time
+  // polling, so advance a bounded number of frames while reading the canvas.
+  for (let frame = 0; frame < 20; frame++) {
+    await page.clock.runFor(32);
+    const actual = await bodyJoints(page);
+    if (Math.max(...actual.map((value, axis) => Math.abs(value - point.joints[axis]))) < .001) break;
+  }
+  await expectBodyJoints(page, point.joints, .001);
   await expectNoPointMotionActions(page);
   await page.screenshot({ path: '/tmp/emulation-point-positioning.png' });
   expect(errors).toEqual([]);
