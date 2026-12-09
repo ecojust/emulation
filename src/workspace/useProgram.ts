@@ -2,11 +2,12 @@ import { useRef, useState } from 'react';
 import { getProgramProfile } from './program-templates';
 import {
   captureProgramPointToPath, createProgramPath, createProgramPathFromSnapshots, createProgramStore, getProgramPathPoints, removeProgramPath,
-  removeProgramPoint, renameProgramPath, replaceRobotProgram, replaceProgramPathPoints, updateProgramPoint,
+  removeProgramPoint, renameProgramPath, replaceRobotProgram, replaceProgramPathPoints, updateProgramPoint, setPathCollision,
   appendSurfacePathPoints, appendManualSurfacePoints, setSurfacePathControl, removeSurfacePathPoint, clearSurfacePath, createSurfaceUvPath, createSurfaceProjectionPath, resolveSurfacePath, invalidateSurfacePaths, invalidateSurfaceSolutions,
   type CreateSurfaceUvOptions,
   type PathPlanningSettings, type ProgramPath, type ProgramPoint, type ProgramSnapshot, type RobotProgram, type ProgramStore,
 } from './program';
+import type { PathCollisionSettings } from './path-collision-settings';
 import type { SurfacePathPoint, SurfacePathSample, SurfaceProjectionPathSettings, SurfaceUvSettings } from './surface-path';
 
 const NO_POINTS: readonly ProgramPoint[] = Object.freeze([]);
@@ -54,6 +55,7 @@ export function useProgram(modelId: string | null, initialStore?: ProgramStore) 
     removePoint(id: string): void { commit(removeProgramPoint(active(), id)); },
     removePath(id: string): void { commit(removeProgramPath(active(), id)); },
     renamePath(id: string, name: string): void { commit(renameProgramPath(active(), id, name)); },
+    setPathCollision(pathId: string, settings: PathCollisionSettings): void { commit(setPathCollision(active(), pathId, settings)); },
     appendSurfacePoints(pathId: string, samples: readonly SurfacePathSample[], ids?: readonly string[]): readonly SurfacePathPoint[] {
       const changed = appendSurfacePathPoints(active(), pathId, samples, ids); commit(changed.program); return changed.value;
     },

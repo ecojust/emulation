@@ -70,6 +70,11 @@ jobs:
         env:
           EMULATION_CHROMIUM: /usr/bin/google-chrome
           EMULATION_UI_PREVIEW: "1"
+      - name: Verify the bundled selected-object collision worker
+        run: npm run test:ui -- tests/ui/path-collision-selection.spec.ts --grep "selected actual model" --output=test-results-path-collision --reporter=line,github
+        env:
+          EMULATION_CHROMIUM: /usr/bin/google-chrome
+          EMULATION_UI_PREVIEW: "1"
       - name: Upload static application
         uses: actions/upload-artifact@v4
         with:
@@ -86,6 +91,7 @@ jobs:
             test-results-source/
             test-results-grinding/
             test-results-surface/
+            test-results-path-collision/
             playwright-report/
             /tmp/emulation-*.png
           if-no-files-found: ignore

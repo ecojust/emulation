@@ -24,3 +24,10 @@
 .frame-inspector .field-label>input,.tool-inspector .field-label>input { display:block; width:100%; min-width:0; padding:7px 8px; border:1px solid var(--border-subtle); border-radius:5px; margin-top:6px; color:var(--text-secondary); background:var(--surface) }
 .scene-frame-readout code { display:block; font-size:10px; color:var(--text-secondary); line-height:1.7; overflow-wrap:anywhere }
 .scene-frame-readout h4 { margin:10px 0 4px; color:var(--muted); font-size:10px; font-weight:400 }
+
+.path-collision-settings { margin:16px 0; padding-top:12px; border-top:1px solid var(--border-subtle) }
+.path-collision-settings h3 { margin:0 0 10px; font-size:12px; color:var(--text-secondary) }
+.path-collision-settings label { display:flex; align-items:center; gap:7px; margin:8px 0; font-size:11px; color:var(--text-secondary); overflow-wrap:anywhere }
+.path-collision-settings input { flex:none }
+.path-collision-models { max-height:180px; overflow:auto; padding-left:12px }
+.path-collision-models small { color:var(--muted) }

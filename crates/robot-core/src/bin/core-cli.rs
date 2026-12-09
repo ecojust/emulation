@@ -1,6 +1,7 @@
 //! JSON-lines diagnostic executable. This is a test/benchmark bridge, not a desktop sidecar.
 use emulation_core::{
     collision::{check_collisions, CollisionRequest},
+    path_collision::{check_path_collisions, PathCollisionRequest},
     endpoint_inspection::{inspect_endpoint, EndpointInspectionRequest},
     generic_endpoint_inspection::{inspect_generic_endpoint, GenericEndpointRequest},
     generic_kinematics::{forward_generic_kinematics, GenericChain},
@@ -38,6 +39,7 @@ enum Command {
     Collision {
         request: CollisionRequest,
     },
+    PathCollisions { request: PathCollisionRequest },
     Inspect {
         request: EndpointInspectionRequest,
     },
@@ -85,6 +87,10 @@ fn execute(command: Command) -> Result<Value, String> {
         }
         Command::Collision { request } => {
             serde_json::to_value(check_collisions(&request, &AtomicBool::new(false))?)
+                .map_err(|e| e.to_string())
+        }
+        Command::PathCollisions { request } => {
+            serde_json::to_value(check_path_collisions(&request, None, &AtomicBool::new(false))?)
                 .map_err(|e| e.to_string())
         }
         Command::Inspect { request } => {
