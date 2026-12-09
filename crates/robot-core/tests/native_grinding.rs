@@ -52,6 +52,7 @@ fn request() -> GrindingRequest {
         clearance_mm: 1.,
         speed_mm_per_second: 100.,
         allow_detours: true,
+        auto_adjust: false, check_robot: true, collision_meshes: vec![],
     }
 }
 fn success(request: &GrindingRequest) -> GrindingSuccess {
@@ -557,4 +558,43 @@ fn redundant_chain_uses_bounded_candidates_after_greedy_dead_end() {
     assert!(
         matches!(plan_grinding_cancellable(&r,||{calls+=1;calls>1500}),GrindingResult::Failure(error) if error.code=="cancelled")
     );
+}
+
+#[test]
+fn auto_adjust_changes_the_whole_path_branch_to_avoid_robot_collision() {
+    let mut r=request(); r.auto_adjust=true;r.orientation=None;r.allow_detours=false;
+    let model=get_robot_model("irb1100-4-0.58").unwrap();
+    r.targets=(0..3).map(|i|forward_kinematics(&model,&[i as f64,20.,-30.,0.,40.,0.]).unwrap().pose).collect();
+    r.zones=vec![CollisionZone {id:"robot-obstacle".into(),enabled:true,center_mm:[46.910019834867256,0.,455.896132104265],size_mm:[2.;3]}];
+    let planned=success(&r);
+    let branch=planned.waypoints[0].configuration.unwrap()[3];
+    assert_ne!(branch,0);
+    assert!(planned.waypoints.iter().all(|p|p.configuration.unwrap()[3]==branch));
+    assert_eq!(planned.waypoints.len(),r.targets.len());
+    for (a,b) in planned.waypoints.iter().zip(&r.targets) { assert_eq!(a.pose.position,b.position); }
+}
+
+#[test]
+fn auto_adjust_roll_rescues_fifteen_colliding_offset_tool_targets() {
+    let mut r=request();r.auto_adjust=true;r.orientation=None;r.allow_detours=false;r.check_robot=false;r.clearance_mm=0.;
+    r.tool_pose=Pose {position:[80.,0.,20.],..ID};
+    let model=get_robot_model("irb1100-4-0.58").unwrap();
+    r.targets=(0..15).map(|i|multiply(forward_kinematics(&model,&[i as f64/4.,20.,-30.,0.,40.,0.]).unwrap().pose,r.tool_pose)).collect();
+    let center=forward_kinematics(&model,&READY).unwrap().pose.position;
+    let corners=[[-1.,-1.,-1.],[1.,-1.,-1.],[1.,1.,-1.],[-1.,1.,-1.],[-1.,-1.,1.],[1.,-1.,1.],[1.,1.,1.],[-1.,1.,1.]];
+    let faces=[[0,2,1],[0,3,2],[4,5,6],[4,6,7],[0,1,5],[0,5,4],[1,2,6],[1,6,5],[2,3,7],[2,7,6],[3,0,4],[3,4,7]];
+    r.collision_meshes=vec![emulation_core::grinding_collision::GrindingCollisionMesh {id:"imported-cube".into(),positions:faces.iter().flat_map(|f|f.iter().flat_map(|&i|(0..3).map(move |a|center[a]+corners[i][a]*2.))).collect()}];
+    let result=success(&r);
+    assert_eq!(result.waypoints.len(),15);
+    assert!(result.checked_intervals<=MAX_INTERVAL_CHECKS);
+    assert!(quaternion_distance_deg(&result.waypoints[0].pose.orientation,&r.targets[0].orientation)>1.);
+    let branch=result.waypoints[0].configuration.unwrap()[3];
+    assert!(result.waypoints.iter().all(|p|p.configuration.unwrap()[3]==branch));
+}
+
+#[test]
+fn disabling_imported_robot_collision_keeps_robot_exclusion_zone_checks() {
+    let mut r=request();r.check_robot=false;
+    r.zones=vec![CollisionZone {id:"base-zone".into(),enabled:true,center_mm:[0.;3],size_mm:[100.;3]}];
+    assert_eq!(failure(&r).code,"collision");
 }

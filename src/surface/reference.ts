@@ -68,7 +68,7 @@ function buildChart(request:SurfaceRequest,budget:Budget):Chart {
   return chart;
 }
 function validateRequest(request:SurfaceRequest,budget:Budget):void {
-  const m=request.mesh;if(!m||!Array.isArray(m.positions)||!m.positions.length||m.positions.length%9||m.positions.length/9>100_000||!Array.isArray(m.normals)||m.normals.length!==m.positions.length)fail('invalid_input','模型需包含1至100000个有效三角形以及对应顶点法向。');
+  const m=request.mesh;if(!m||!Array.isArray(m.positions)||!m.positions.length||m.positions.length%9||!Array.isArray(m.normals)||m.normals.length!==m.positions.length)fail('invalid_input','模型需包含有效三角形以及对应顶点法向。');
   if(!Number.isInteger(request.maxPoints)||request.maxPoints<4||request.maxPoints>256||![1,-1].includes(request.normalSign)||!Number.isFinite(request.maxNormalStepDeg)||request.maxNormalStepDeg<=0||request.maxNormalStepDeg>45)fail('invalid_input','表面路径的数量或法向连续性设置无效。');
   const s=request.sampling,valid=s.mode==='spacing'?[s.u,s.v].every(v=>Number.isFinite(v)&&v>0&&v<=1e6):s.mode==='divisions'&&[s.u,s.v].every(v=>Number.isFinite(v)&&v>=1&&v<=255&&Number.isInteger(v));if(!valid)fail('invalid_input','UV间距必须是正的毫米数值，或有效的整数细分数量。');
   for(let i=0;i<m.positions.length/9;i++){budget.check(1);const p=[rawVertex(m.positions,i,0),rawVertex(m.positions,i,1),rawVertex(m.positions,i,2)];if(p.flat().some(v=>!Number.isFinite(v)||Math.abs(v)>1e6))fail('invalid_input','模型坐标超出有效毫米范围。');const face=unit(cross(sub(p[1],p[0]),sub(p[2],p[0])));if(!face)fail('invalid_input','模型含退化三角形，请先修复网格。');for(let j=0;j<3;j++){const n=rawVertex(m.normals,i,j);if(n.some(v=>!Number.isFinite(v))||Math.abs(norm(n)-1)>1e-4||dot(n,face!)<=1e-6)fail('invalid_input','模型法向必须归一化且与三角形绕序同向。');}}

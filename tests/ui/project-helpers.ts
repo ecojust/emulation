@@ -17,7 +17,9 @@ export async function enterProject(page: Page, name = DEFAULT_TEST_PROJECT, mode
     await dialog.getByRole('combobox', { name: '项目机器人', exact: true }).selectOption(modelId);
     await dialog.getByRole('button', { name: '创建并打开', exact: true }).click();
   }
-  await expect(page.locator('[data-project-id]')).toBeVisible();
+  // Project open/create is asynchronous; use the same bounded entry budget
+  // as waitForProjectScene instead of the default 5s UI assertion timeout.
+  await expect(page.locator('[data-project-id]')).toBeVisible({ timeout: 30_000 });
   return (await page.locator('[data-project-id]').getAttribute('data-project-id'))!;
 }
 

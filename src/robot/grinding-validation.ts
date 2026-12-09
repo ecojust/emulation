@@ -1,3 +1,4 @@
+import { validateGrindingCollisionMeshes } from './grinding-collision';
 import { forwardKinematics, multiplyMatrices, normalizeQuaternion, quaternionDistanceDeg, quaternionToMatrix, matrixToQuaternion, slerpQuaternion } from './kinematics';
 import { getRobotModel } from './model';
 import { getConfiguration } from './configuration';
@@ -29,6 +30,10 @@ export function validateGrindingRequest(value: GrindingRequest): GrindingRequest
   if (!Number.isFinite(value.speedMmPerSecond) || value.speedMmPerSecond < 1 || value.speedMmPerSecond > 2000
     || !Number.isFinite(value.clearanceMm) || value.clearanceMm < 0 || value.clearanceMm > 1000
     || !Number.isFinite(value.toolRadiusMm) || value.toolRadiusMm < 0 || value.toolRadiusMm > 1000) throw new Error('速度、安全间距或工具半径超出范围。');
+  if (value.autoAdjust !== undefined && typeof value.autoAdjust !== 'boolean') throw new Error('自动调整选项无效。');
+  if (value.checkRobot !== undefined && typeof value.checkRobot !== 'boolean') throw new Error('机器人碰撞选项无效。');
+  if (value.autoAdjust && value.robot.kind !== 'abb') throw new Error('自动调整 robconf 目前仅支持 ABB。');
+  if (value.autoAdjust && value.orientation != null) throw new Error('自动调整不能同时指定固定方向约束。');
   if (value.allowDetours !== undefined && typeof value.allowDetours !== 'boolean') throw new Error('绕行选项无效。');
   if (!Array.isArray(value.zones) || value.zones.length > 64) throw new Error('一次最多检查 64 个禁入区。');
   const ids = new Set<string>();
@@ -38,6 +43,7 @@ export function validateGrindingRequest(value: GrindingRequest): GrindingRequest
       || !finiteTuple(zone.sizeMm, 3) || zone.sizeMm.some(v => v <= 0 || v > 1e6)) throw new Error('禁入区标识、位置或尺寸无效。');
     ids.add(zone.id);
   }
+  validateGrindingCollisionMeshes(value.collisionMeshes ?? []);
   const basePose = validateGrindingPose(value.basePose), toolPose = validateGrindingPose(value.toolPose);
   const orientation = value.orientation == null ? null : validateGrindingPose({ position: [0, 0, 0], orientation: value.orientation }).orientation;
   const targets = Array.from(value.targets).map(validateGrindingPose);
@@ -78,8 +84,8 @@ export function validateGrindingResult(value: unknown, request?: GrindingRequest
     const distance = (a: Pose, b: Pose) => Math.hypot(...a.position.map((v, i) => v - b.position[i]));
     const robot = request.robot;
     const limits = robot.kind === 'abb' ? getRobotModel(robot.modelId).limits : robot.chain.limits;
-    if (plan.path[0].joints.some((v, i) => Math.abs(v - request.startJoints[i]) > 1e-6)) throw new Error('规划结果起点与请求不一致。');
-    const initialConfiguration = robot.kind === 'abb' ? getConfiguration(getRobotModel(robot.modelId), request.startJoints, forwardKinematics(getRobotModel(robot.modelId), request.startJoints)).configuration : null;
+    if (!request.autoAdjust && plan.path[0].joints.some((v, i) => Math.abs(v - request.startJoints[i]) > 1e-6)) throw new Error('规划结果起点与请求不一致。');
+    const initialConfiguration = robot.kind === 'abb' ? getConfiguration(getRobotModel(robot.modelId), plan.path[0].joints, forwardKinematics(getRobotModel(robot.modelId), plan.path[0].joints)).configuration : null;
     for (const [index, sample] of plan.path.entries()) {
       if (sample.joints.some((v, i) => v < limits[i].minDeg - 1e-7 || v > limits[i].maxDeg + 1e-7
         || (index > 0 && Math.abs(v - plan.path[index - 1].joints[i]) > GRINDING_LIMITS.jointStepDeg + 1e-6))) throw new Error('规划关节限位或连续性复核失败。');
@@ -97,7 +103,8 @@ export function validateGrindingResult(value: unknown, request?: GrindingRequest
     const targets = plan.waypoints.filter(point => point.targetIndex !== null);
     if (targets.length !== request.targets.length || targets.some((point, i) => point.targetIndex !== i
       || point.pose.position.some((v,axis) => v !== request.targets[i].position[axis])
-      || Math.min(...[1,-1].map(sign => Math.hypot(...point.pose.orientation.map((v,axis) => v-sign*normalizeQuaternion(request.targets[i].orientation)[axis])))) > 1e-12)) throw new Error('规划结果未按顺序包含全部目标。');
+      || (request.autoAdjust ? (() => { const a=quaternionToMatrix(point.pose.orientation),b=quaternionToMatrix(request.targets[i].orientation); return Math.hypot(a[2]-b[2],a[6]-b[6],a[10]-b[10])>1e-8; })() : Math.min(...[1,-1].map(sign => Math.hypot(...point.pose.orientation.map((v,axis) => v-sign*normalizeQuaternion(request.targets[i].orientation)[axis])))) > 1e-12))) throw new Error('规划结果未按顺序包含全部目标。');
+    if (request.autoAdjust && (plan.waypoints.length !== request.targets.length || distance(plan.path[0].pose,plan.waypoints[0].pose)>0.002 || quaternionDistanceDeg(plan.path[0].pose.orientation,plan.waypoints[0].pose.orientation)>0.002)) throw new Error('自动调整路径必须从首个目标开始且不得增加绕行点。');
     let pathIndex = 0;
     for (const [pointIndex, point] of plan.waypoints.entries()) {
       const expectedKind = point.targetIndex === null || point.targetIndex === 0 || (pointIndex > 0 && plan.waypoints[pointIndex - 1].targetIndex === null) ? 'transfer' : 'process';

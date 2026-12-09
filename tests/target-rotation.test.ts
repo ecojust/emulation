@@ -4,14 +4,14 @@ import { eulerZYXToQuaternion } from '../src/robot/rapid';
 import type { Pose, Vec3 } from '../src/robot/types';
 import { composePose, createFrameGraph, pathPointToWorld, worldPointToPath } from '../src/workspace/frame-graph';
 import {
-  appendSurfacePathPoints, assertSurfacePathProgram, captureProgramPointToPath, createProgramPath, createRobotProgram,
+  appendSurfacePathPoints, applyAutoAdjustedPath, assertSurfacePathProgram, captureProgramPointToPath, createProgramPath, createRobotProgram,
   createSurfaceUvPath, getProgramPathPoints, invalidateSurfaceSolutions, rotateProgramPointLocalZ, setSurfacePathControl,
-  surfacePathDisabledReason, updateProgramPoint, type ProgramSnapshot, type RobotProgram,
+  setPathCollision, surfacePathDisabledReason, updateProgramPoint, type ProgramSnapshot, type RobotProgram,
 } from '../src/workspace/program';
 import { constrainTargetLocalZRotation, rotateTargetLocalZ, TARGET_ROLL_LIMIT_DEG } from '../src/workspace/target-rotation';
 import { surfacePathGeometryReason } from '../src/surface/path-planning';
 import type { SceneSurface } from '../src/surface/types';
-import type { SurfacePathSample } from '../src/workspace/surface-path';
+import { validateSurfacePath, type SurfacePathSample } from '../src/workspace/surface-path';
 
 const pose = (position: Vec3 = [110.125, -42.7, 361.2], angles: Vec3 = [37, 58, -21]): Pose => ({ position, orientation: eulerZYXToQuaternion(angles) });
 const toolZ = (value: Pose): Vec3 => { const m = quaternionToMatrix(value.orientation); return [m[2], m[6], m[10]]; };
@@ -130,6 +130,34 @@ function uvFixture(reverseNormal = false) {
 const uv = (program: RobotProgram) => program.paths.find(path => path.id === 'uv')!;
 
 describe('explicit local-Z edits on solved surface targets', () => {
+  it.each(['uv', 'manual', 'projection'] as const)('keeps %s targets synchronized after automatic adjustment without dropping collision settings', kind => {
+    const fixture = uvFixture(), original = uv(fixture.program).surface!;
+    const { source: _source, settings: _settings, ...geometry } = original;
+    const surface = kind === 'uv' ? original : validateSurfacePath({ ...geometry, kind,
+      ...(kind === 'projection' ? { settings: { widthMm: 10, heightMm: 10, offsetMm: 0, uSpacingMm: 5, vSpacingMm: 5, reverseNormal: false } } : {}) });
+    let program: RobotProgram = { ...fixture.program, paths: fixture.program.paths.map(path => path.id === 'uv' ? { ...path, surface } : path) };
+    const collision = { robot: true, surfaceIds: ['mesh', 'deleted-mesh'] };
+    program = setPathCollision(program, 'uv', collision);
+    program = applyAutoAdjustedPath(program, 'uv', getProgramPathPoints(program, 'uv'), { kind: 'grinding', clearanceMm: 3, autoAdjust: true }).program;
+    const before = uv(program), previous = getProgramPathPoints(program, 'uv')[0];
+    const result = rotateProgramPointLocalZ(program, previous.id, previous.revision,
+      { ...previous, pose: rotateTargetLocalZ(previous.pose, 25) });
+    const changed = uv(result.program);
+    expect(changed.collision).toEqual(collision);
+    expect(changed.planning).toEqual(before.planning);
+    expect(changed.surface!.kind).toBe(kind);
+    expect(changed.surface!.points[0].pose).toEqual(result.value.pose);
+    expect(changed.surface!.points[0].pick).toEqual(before.surface!.points[0].pick);
+    expect(changed.surface!.points[1]).toEqual(before.surface!.points[1]);
+    expect(changed.surface!.revision).toBe(before.surface!.revision + 1);
+    expect(changed.surface!.resolvedRevision).toBe(changed.surface!.revision);
+    expect(changed.pointIds).toEqual(before.pointIds);
+    expect(surfacePathGeometryReason(changed, fixture.graph, [fixture.surface])).toBeNull();
+    expect(() => assertSurfacePathProgram(changed, result.program.points, result.program.paths)).not.toThrow();
+    expect(() => updateProgramPoint(program, previous.id, { ...previous, pose: result.value.pose })).toThrow('位置和法向');
+    expect(uv(program).surface!.points[0].pose).toEqual(previous.pose);
+  });
+
   it.each([false, true])('keeps model anchors and %s reversed-normal geometry valid while updating both saved target representations', reverseNormal => {
     const { program, graph, surface } = uvFixture(reverseNormal), path = uv(program), previous = getProgramPathPoints(program, path.id)[0];
     expect(surfacePathGeometryReason(path, graph, [surface])).toBeNull();

@@ -73,6 +73,12 @@ pub struct GrindingRequest {
     pub speed_mm_per_second: f64,
     #[serde(default = "default_detours")]
     pub allow_detours: bool,
+    #[serde(default)]
+    pub auto_adjust: bool,
+    #[serde(default = "default_detours")]
+    pub check_robot: bool,
+    #[serde(default)]
+    pub collision_meshes: Vec<crate::grinding_collision::GrindingCollisionMesh>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -199,9 +205,10 @@ struct Context<'a> {
     speed_limits: [f64; 6],
     ik_calls: usize,
     checked_intervals: usize,
+    collision: crate::grinding_collision::PreparedGrindingCollision,
 }
 impl<'a> Context<'a> {
-    fn new(request: &'a GrindingRequest) -> Checked<Self> {
+    fn new<F: FnMut() -> bool>(request: &'a GrindingRequest, cancel: &mut F) -> Checked<Self> {
         if !(1..=MAX_TARGETS).contains(&request.targets.len())
             || request.zones.len() > 64
             || !request.clearance_mm.is_finite()
@@ -215,6 +222,9 @@ impl<'a> Context<'a> {
                 "invalid_input",
                 "目标数量、禁入区数量、工具半径、安全间距或速度超出范围。",
             ));
+        }
+        if request.auto_adjust && (!matches!(request.robot, GrindingRobot::Abb { .. }) || request.orientation.is_some()) {
+            return Err(fail("invalid_input", "自动调整仅支持 ABB，且不能同时指定固定方向约束。"));
         }
         let base = pose_matrix(&request.base_pose)?;
         let tool = pose_matrix(&request.tool_pose)?;
@@ -322,6 +332,7 @@ impl<'a> Context<'a> {
             speed_limits: limits,
             ik_calls: 0,
             checked_intervals: 0,
+            collision: crate::grinding_collision::PreparedGrindingCollision::new(&request.collision_meshes,cancel).map_err(|m| fail(if m.contains("已取消") {"cancelled"} else {"invalid_input"}, &m))?,
         })
     }
     fn tcp<F: FnMut() -> bool>(&self, q: &JointAngles, cancel: &mut F) -> Checked<Pose> {
@@ -547,7 +558,7 @@ impl<'a> Context<'a> {
         )?);
         Ok(boxes)
     }
-    fn clear(&self, boxes: &[OrientedBox], padding: f64) -> Checked<bool> {
+    fn clear<F: FnMut() -> bool>(&self, boxes: &[OrientedBox], padding: f64, cancel: &mut F) -> Checked<bool> {
         for b in boxes {
             let expanded = OrientedBox::new(
                 b.center_mm(),
@@ -563,7 +574,8 @@ impl<'a> Context<'a> {
                 }
             }
         }
-        Ok(true)
+        let mesh_boxes = if self.request.check_robot { boxes } else { &boxes[boxes.len().saturating_sub(1)..] };
+        self.collision.clear(mesh_boxes,padding,cancel).map_err(|m| fail(if m.contains("已取消") {"cancelled"} else {"invalid_input"}, &m))
     }
     /// L*sum(|dq|)/2 bounds every point's displacement from the midpoint of a
     /// joint-linear interval. Inflating each OBB by this radius contains its
@@ -634,11 +646,11 @@ impl<'a> Context<'a> {
         } else {
             true
         };
-        if orientation_clear && self.clear(&boxes, self.request.clearance_mm + sweep + 1e-7)? {
+        if orientation_clear && self.clear(&boxes, self.request.clearance_mm + sweep + 1e-7, cancel)? {
             return Ok(());
         }
-        if !self.clear(&boxes, self.request.clearance_mm)? {
-            return Err(fail("collision", "机器人或工具的保守包络与禁入区相交。"));
+        if !self.clear(&boxes, self.request.clearance_mm, cancel)? {
+            return Err(fail("collision", "机器人或工具的保守包络与禁入区或所选模型相交（或模型内部无法确定）。"));
         }
         if depth >= MAX_CERT_DEPTH {
             return Err(fail(
@@ -1067,17 +1079,107 @@ fn search<F: FnMut() -> bool>(
         .next()
         .ok_or_else(|| fail("unreachable", "未找到完整路径。"))
 }
+fn roll_pose(pose: &Pose, roll: f64) -> Checked<Pose> {
+    Ok(Pose { position: pose.position, orientation: matrix_to_quaternion(&multiply_matrices(
+        &quaternion_to_matrix(&pose.orientation).map_err(|m| fail("invalid_input", &m))?,
+        &rotation(&[0., 0., 1.], roll),
+    )) })
+}
+fn rolls() -> Vec<f64> {
+    let mut values = vec![0.];
+    for i in 1..12 { values.extend([15. * i as f64, -15. * i as f64]); }
+    values.push(180.);
+    values
+}
+#[derive(Clone)]
+struct AutoState { state: SearchState, roll: f64, branch: i32 }
+fn prune_auto(mut states: Vec<AutoState>) -> Vec<AutoState> {
+    states.sort_by(|a,b| a.state.cost.total_cmp(&b.state.cost).then_with(||compare_joints(&a.state.current,&b.state.current)));
+    let mut kept: Vec<AutoState> = Vec::new();
+    // Preserve roll diversity before filling with full-turn joint alternatives.
+    for distinct_roll in [true,false] { for candidate in &states {
+        if kept.iter().filter(|s|s.branch==candidate.branch).count() >= 2
+            || kept.iter().any(|s|same_joints(&s.state.current,&candidate.state.current))
+            || distinct_roll && kept.iter().any(|s|s.branch==candidate.branch&&s.roll==candidate.roll) { continue; }
+        kept.push(candidate.clone());
+    }}
+    kept
+}
+/// Compare competing complete path prefixes per physical ABB branch. First-point
+/// IK may choose a new branch; subsequent certified MoveL legs cannot switch it.
+fn auto_search<F: FnMut() -> bool>(context: &mut Context, cancel: &mut F) -> Checked<SearchState> {
+    let model = match &context.request.robot {
+        GrindingRobot::Abb { model_id } => get_robot_model(model_id).unwrap(),
+        _ => return Err(fail("invalid_input", "自动调整 robconf 目前仅支持 ABB。")),
+    };
+    let mut beam = Vec::new();
+    let mut failure = fail("unreachable", "有界 Z 轴旋转搜索未找到整条路径连续的 robconf。");
+    for roll in rolls() {
+        let pose = roll_pose(&context.request.targets[0],roll)?;
+        let target = matrix_pose(&multiply_matrices(&multiply_matrices(&context.base_inverse,&pose_matrix(&pose)?),&context.tool_inverse));
+        if cancel() { return Err(cancelled()); }
+        context.ik_calls += 1;
+        if context.ik_calls > MAX_IK_CALLS { return Err(fail("resource_limit", "路径搜索达到逆解预算。")); }
+        for solution in inverse_kinematics_cancellable(&model,&target,&context.request.start_joints,&mut *cancel).map_err(|_|cancelled())? {
+            match context.certify(&solution.joints,&solution.joints,0,None,cancel) {
+                Ok(()) => (), Err(error) if retryable(&error) => { failure=error; continue; }, Err(error) => return Err(error),
+            }
+            let actual=context.tcp(&solution.joints,cancel)?;
+            if norm(&sub(&actual.position,&pose.position))>0.002 || quaternion_distance_deg(&actual.orientation,&pose.orientation)>0.002 { continue; }
+            beam.push(AutoState { roll, branch:solution.configuration[3], state:SearchState {
+                current:solution.joints,
+                path:vec![MotionSample {t:0.,pose:actual,joints:solution.joints},MotionSample {t:0.001,pose:actual,joints:solution.joints}],
+                waypoints:vec![GrindingWaypoint {pose,joints:solution.joints,configuration:Some(solution.configuration),target_index:Some(0),kind:"transfer".into()}],
+                duration:0.001,length:0.,cost:roll.abs()*0.05+joint_cost(&context.request.start_joints,&solution.joints)*0.001,used_detour:false,
+            }});
+        }
+        beam=prune_auto(beam);
+    }
+    if beam.is_empty() { failure.failed_target=Some(0); return Err(failure); }
+    for index in 1..context.request.targets.len() {
+        let mut next=Vec::new();
+        for parent in &beam {
+            let mut candidate_rolls=vec![parent.roll];
+            candidate_rolls.extend(rolls().into_iter().filter(|r|*r!=parent.roll));
+            candidate_rolls.sort_by(|a,b|(a-parent.roll).abs().total_cmp(&(b-parent.roll).abs()));
+            let mut accepted=0;
+            for roll in candidate_rolls {
+                let pose=roll_pose(&context.request.targets[index],roll)?;
+                let legs=match context.legs(parent.state.current,pose,false,cancel) {
+                    Ok(legs)=>legs,Err(error) if retryable(&error)=>{failure=error;continue;},Err(error)=>return Err(error),
+                };
+                let had_legs=!legs.is_empty();
+                for leg in legs {
+                    if parent.state.path.len()+leg.samples.len()>MAX_RETURN_SAMPLES { failure=fail("sample_limit","整条路径超过采样上限。");continue; }
+                    let mut state=parent.state.clone();
+                    let endpoint=leg.samples.last().unwrap();
+                    state.current=endpoint.joints;
+                    state.waypoints.push(GrindingWaypoint {pose,joints:endpoint.joints,configuration:context.config(&endpoint.joints)?,target_index:Some(index),kind:"process".into()});
+                    for mut sample in leg.samples { sample.t=state.duration+sample.t*leg.duration;state.path.push(sample); }
+                    state.duration+=leg.duration;state.length+=leg.length;state.cost+=leg.cost+(roll-parent.roll).abs()*0.05;
+                    next.push(AutoState {state,roll,branch:parent.branch});
+                }
+                if had_legs { accepted+=1; if accepted>=1 {break;} }
+            }
+            next=prune_auto(next);
+        }
+        if next.is_empty() { failure.failed_target=Some(index);return Err(failure); }
+        beam=next;
+    }
+    Ok(prune_auto(beam).remove(0).state)
+}
 fn run<F: FnMut() -> bool>(request: &GrindingRequest, cancel: &mut F) -> Checked<GrindingSuccess> {
     if cancel() {
         return Err(cancelled());
     }
-    let mut context = Context::new(request)?;
+    let mut context = Context::new(request, cancel)?;
     let orientation = request
         .orientation
         .as_ref()
         .map(normalize_orientation)
         .transpose()
         .map_err(|m| fail("invalid_input", &m))?;
+    if !request.auto_adjust {
     context.config(&request.start_joints)?;
     context.certify(
         &request.start_joints,
@@ -1086,6 +1188,7 @@ fn run<F: FnMut() -> bool>(request: &GrindingRequest, cancel: &mut F) -> Checked
         None,
         cancel,
     )?;
+    }
     let initial = SearchState {
         current: request.start_joints,
         path: vec![MotionSample {
@@ -1099,11 +1202,11 @@ fn run<F: FnMut() -> bool>(request: &GrindingRequest, cancel: &mut F) -> Checked
         cost: 0.,
         used_detour: false,
     };
-    let mut found = match search(&mut context, &initial, false, cancel) {
+    let mut found = if request.auto_adjust { auto_search(&mut context,cancel)? } else { match search(&mut context, &initial, false, cancel) {
         Ok(found) => found,
         Err(error) if retryable(&error) => search(&mut context, &initial, true, cancel)?,
         Err(error) => return Err(error),
-    };
+    }};
     if cancel() {
         return Err(cancelled());
     }
@@ -1118,7 +1221,8 @@ fn run<F: FnMut() -> bool>(request: &GrindingRequest, cancel: &mut F) -> Checked
         }
         previous = sample.t;
     }
-    let mut warnings = vec!["输入目标的位置和姿态保持不变；使用有界候选搜索选择连续关节路径，不保证全局最优或穷举全部解。".into(), "已验证声明的机器人／工具保守包络与禁入区在关节插值全程分离；姿态跟随目标间的四元数插值；未包含自碰撞、实际工件接触、控制器或动力学验收。".into()];
+    let mut warnings = vec!["输入目标的位置和姿态保持不变；使用有界候选搜索选择连续关节路径，不保证全局最优或穷举全部解。".into(), "已验证声明的机器人／工具保守包络与禁入区在关节插值全程分离；姿态跟随目标间的四元数插值；所选模型使用实际三角网格与保守包络检查；未包含自碰撞、工艺接触、控制器或动力学验收。".into()];
+    if request.auto_adjust { warnings[0]="自动调整保留目标位置和工具 Z 轴，按 15° 离散滚转搜索并跨整条路径选择连续 cfX；允许 cf1/cf4/cf6 正常象限变化。路径从所选首点开始，不包含当前姿态到首点的接近运动；有界搜索不保证找到所有可行解。".into(); }
     if found.used_detour {
         warnings.push(
             "绕行点为转移运动，须在加工工艺中关闭打磨接触；不得将绕行当作表面加工轨迹。".into(),
@@ -1155,8 +1259,9 @@ pub(crate) fn pendant_step<F: FnMut() -> bool>(
         targets: vec![Pose { position: [0.; 3], orientation: [1., 0., 0., 0.] }],
         orientation: None, zones: request.zones.clone(), clearance_mm: 0.,
         speed_mm_per_second: (100. * request.speed_scale).max(1.), allow_detours: false,
+        auto_adjust: false, check_robot: true, collision_meshes: vec![],
     };
-    let mut context = Context::new(&context_request)?;
+    let mut context = Context::new(&context_request, cancel)?;
     let origin = context.tcp(&request.start_joints, cancel)?;
     let magnitude = request.axes.iter().map(|axis| axis * axis).sum::<f64>().sqrt();
     if magnitude < 1e-12 || request.speed_scale == 0. {
@@ -1164,7 +1269,7 @@ pub(crate) fn pendant_step<F: FnMut() -> bool>(
     }
     let unit = request.axes.map(|axis| axis / magnitude.max(1.));
     let start_boxes = context.boxes(&request.start_joints, cancel)?;
-    if !context.clear(&start_boxes, 0.)? { return Err(fail("collision", "机器人或工具的保守包络与禁入区相交，请先调整场景。")); }
+    if !context.clear(&start_boxes, 0., cancel)? { return Err(fail("collision", "机器人或工具的保守包络与禁入区相交，请先调整场景。")); }
     let (joints, pose) = match request.mode {
         JogMode::Joint => {
             let candidate = std::array::from_fn(|index| request.start_joints[index]

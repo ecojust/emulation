@@ -1,3 +1,4 @@
+import { PreparedGrindingCollision } from './grinding-collision';
 import { getRobotModel } from './model';
 import { forwardKinematics, inverseKinematics, jointsWithinLimits, matrixToQuaternion, multiplyMatrices, normalizeQuaternion, quaternionDistanceDeg, quaternionToMatrix, slerpQuaternion } from './kinematics';
 import { getConfiguration } from './configuration';
@@ -43,7 +44,9 @@ class Context {
   base: Mat4; baseInverse: Mat4; tool: Mat4; toolInverse: Mat4;
   radiusBound: number; speedLimits: number[];
   ikCalls = 0; checkedIntervals = 0;
+  collision: PreparedGrindingCollision;
   constructor(readonly request: GrindingRequest, readonly cancel: () => boolean) {
+    this.collision = new PreparedGrindingCollision(request.collisionMeshes ?? [], cancel);
     this.base = poseMatrix(request.basePose); this.baseInverse = inverse(this.base);
     this.tool = poseMatrix(request.toolPose); this.toolInverse = inverse(this.tool);
     let reach = 0;
@@ -122,7 +125,7 @@ class Context {
     return boxes;
   }
   clear(boxes: LinkBoundingBox[], padding: number): boolean {
-    return boxes.every(box => !this.request.zones.some(zone => zone.enabled && intersectsDangerZone({ ...box, halfSizeMm: box.halfSizeMm.map(value => value + padding) as Vec3 }, zone)));
+    return this.collision.clear(this.request.checkRobot === false ? boxes.slice(-1) : boxes,padding) && boxes.every(box => !this.request.zones.some(zone => zone.enabled && intersectsDangerZone({ ...box, halfSizeMm: box.halfSizeMm.map(value => value + padding) as Vec3 }, zone)));
   }
   certify(a: JointAngles, b: JointAngles, depth = 0, expected: [Quaternion, Quaternion] | null = null) {
     this.check();
@@ -138,7 +141,7 @@ class Context {
       orientationClear = error + a.reduce((sum,value,i) => sum+Math.abs(value-b[i]),0)/2 + quaternionDistanceDeg(expected[0],expected[1])/2 <= 0.1;
     }
     if (orientationClear && this.clear(boxes, this.request.clearanceMm + sweep + 1e-7)) return;
-    if (!this.clear(boxes, this.request.clearanceMm)) fail('collision', '机器人或工具的保守包络与禁入区相交。');
+    if (!this.clear(boxes, this.request.clearanceMm)) fail('collision', '机器人或工具的保守包络与禁入区或所选模型相交（或模型内部无法确定）。');
     if (depth >= LIMIT.certDepth) fail('uncertain', '连续运动包络或姿态插值无法在检查精度内完成验证，未生成路径。');
     this.certify(a,mid,depth+1,expected ? [expected[0],expectedMid!] : null); this.certify(mid,b,depth+1,expected ? [expectedMid!,expected[1]] : null);
   }
@@ -234,23 +237,83 @@ function search(context:Context,initial:SearchState,explore:boolean):SearchState
   }
   if(!beam.length)fail('unreachable','未找到完整路径。');return beam[0];
 }
+/** Deterministic finite roll search. Keep competing full-path prefixes per ABB branch. */
+const ROLLS = [0, ...Array.from({length:11},(_,i)=>[15*(i+1),-15*(i+1)]).flat(),180];
+const rollPose = (pose:Pose,roll:number):Pose => ({position:[...pose.position],orientation:matrixToQuaternion(multiplyMatrices(quaternionToMatrix(pose.orientation),rotation([0,0,1],roll)))});
+interface AutoState { state:SearchState; roll:number; branch:number }
+function pruneAuto(states:AutoState[]):AutoState[] {
+  states.sort((a,b)=>a.state.cost-b.state.cost||compareJoints(a.state.current,b.state.current));
+  const kept:AutoState[]=[];
+  // Prefer different rolls within each branch; only fill with full-turn joint
+  // alternatives when that branch has no second feasible roll.
+  for(const distinctRoll of [true,false]) for(const candidate of states) {
+    if(kept.filter(item=>item.branch===candidate.branch).length>=2 || kept.some(item=>sameJoints(item.state.current,candidate.state.current))
+      || distinctRoll && kept.some(item=>item.branch===candidate.branch&&item.roll===candidate.roll))continue;
+    kept.push(candidate);
+  }
+  return kept;
+}
+function autoSearch(context:Context):SearchState {
+  const request=context.request;
+  if(request.robot.kind!=='abb')return fail('invalid_input','自动调整 robconf 目前仅支持 ABB。');
+  const model=getRobotModel(request.robot.modelId);
+  let beam:AutoState[]=[],failure=new PlanningFailure('unreachable','有界 Z 轴旋转搜索未找到整条路径连续的 robconf。');
+  for(const roll of ROLLS) {
+    const pose=rollPose(request.targets[0],roll);
+    const target=matrixPose(multiplyMatrices(multiplyMatrices(context.baseInverse,poseMatrix(pose)),context.toolInverse));
+    context.check();if(++context.ikCalls>LIMIT.ikCalls)fail('resource_limit','路径搜索达到逆解预算。');
+    for(const solution of inverseKinematics(model,target,request.startJoints)) {
+      try {context.certify(solution.joints,solution.joints);}catch(error){if(retryable(error)){failure=error;continue;}throw error;}
+      const actual=context.tcp(solution.joints);
+      if(norm(actual.position.map((v,i)=>v-pose.position[i]))>0.002||quaternionDistanceDeg(actual.orientation,pose.orientation)>0.002)continue;
+      beam.push({roll,branch:solution.configuration[3],state:{current:solution.joints,path:[{t:0,pose:actual,joints:solution.joints},{t:0.001,pose:actual,joints:solution.joints}],waypoints:[{pose,joints:solution.joints,configuration:solution.configuration,targetIndex:0,kind:'transfer'}],duration:0.001,length:0,cost:Math.abs(roll)*0.05+jointCost(request.startJoints,solution.joints)*0.001,usedDetour:false}});
+    }
+    beam=pruneAuto(beam);
+  }
+  if(!beam.length){failure.failedTarget=0;throw failure;}
+  for(let index=1;index<request.targets.length;index++) {
+    let next:AutoState[]=[];
+    for(const parent of beam) {
+      const candidateRolls=[parent.roll,...ROLLS.filter(roll=>roll!==parent.roll)].sort((a,b)=>Math.abs(a-parent.roll)-Math.abs(b-parent.roll));
+      let accepted=0;
+      for(const roll of candidateRolls) {
+        const pose=rollPose(request.targets[index],roll);
+        let legs:Leg[];
+        try { legs=context.legs(parent.state.current,pose,false); }catch(error){if(retryable(error)){failure=error;continue;}throw error;}
+        for(const leg of legs) {
+          if(parent.state.path.length+leg.samples.length>LIMIT.samples){failure=new PlanningFailure('sample_limit','整条路径超过采样上限。');continue;}
+          const state=parent.state,endpoint=leg.samples.at(-1)!;
+          next.push({roll,branch:parent.branch,state:{current:endpoint.joints,path:[...state.path,...leg.samples.map(sample=>({...sample,t:state.duration+sample.t*leg.duration}))],waypoints:[...state.waypoints,{pose,joints:endpoint.joints,configuration:context.config(endpoint.joints),targetIndex:index,kind:'process'}],duration:state.duration+leg.duration,length:state.length+leg.length,cost:state.cost+leg.cost+Math.abs(roll-parent.roll)*0.05,usedDetour:false}});
+        }
+        if(legs.length&&++accepted>=1)break;
+      }
+      next=pruneAuto(next);
+    }
+    if(!next.length){failure.failedTarget=index;throw failure;}beam=next;
+  }
+  return pruneAuto(beam)[0].state;
+}
 /** Bounded candidate/route beam; every accepted edge retains swept-volume and orientation certification. */
 export function planGrindingReference(input:GrindingRequest,cancel=()=>false):GrindingResult {
+  let context:Context | undefined;
   try {
     if(cancel())fail('cancelled','路径规划已取消，未返回部分结果。');
     let request:GrindingRequest;try{request=validateGrindingRequest(input);}catch(error){return{status:'failure',code:'invalid_input',message:(error as Error).message};}
-    const context=new Context(request,cancel),orientation=request.orientation?normalizeQuaternion(request.orientation):null;
-    context.config(request.startJoints);context.certify(request.startJoints,request.startJoints);
+    context=new Context(request,cancel);const orientation=request.orientation?normalizeQuaternion(request.orientation):null;
+    if(!request.autoAdjust){context.config(request.startJoints);context.certify(request.startJoints,request.startJoints);}
     const initial:SearchState={current:request.startJoints,path:[{t:0,pose:context.tcp(request.startJoints),joints:request.startJoints}],waypoints:[],duration:0,length:0,cost:0,usedDetour:false};
-    let found:SearchState;try{found=search(context,initial,false);}catch(error){if(!retryable(error))throw error;found=search(context,initial,true);}
+    let found:SearchState; if(request.autoAdjust)found=autoSearch(context);else try{found=search(context,initial,false);}catch(error){if(!retryable(error))throw error;found=search(context,initial,true);}
     context.check();let previousTime=-1;
     const path=found.path.map(sample=>({...sample,t:sample.t/found.duration}));
     for(const sample of path){if(!Number.isFinite(sample.t)||sample.t<0||sample.t>1||sample.t<=previousTime)fail('resource_limit','路径采样时间超出数值精度，未返回部分路径。');previousTime=sample.t;}
-    const warnings=['输入目标的位置和姿态保持不变；使用有界候选搜索选择连续关节路径，不保证全局最优或穷举全部解。','已验证声明的机器人／工具保守包络与禁入区在关节插值全程分离；姿态跟随目标间的四元数插值；未包含自碰撞、实际工件接触、控制器或动力学验收。'];
+    const warnings=['输入目标的位置和姿态保持不变；使用有界候选搜索选择连续关节路径，不保证全局最优或穷举全部解。','已验证声明的机器人／工具保守包络与禁入区在关节插值全程分离；姿态跟随目标间的四元数插值；所选模型使用实际三角网格与保守包络检查；未包含自碰撞、工艺接触、控制器或动力学验收。'];
+    if(request.autoAdjust)warnings[0]='自动调整保留目标位置和工具 Z 轴，按 15° 离散滚转搜索并跨整条路径选择连续 cfX；允许 cf1/cf4/cf6 正常象限变化。路径从所选首点开始，不包含当前姿态到首点的接近运动；有界搜索不保证找到所有可行解。';
     if(found.usedDetour)warnings.push('绕行点为转移运动，须在加工工艺中关闭打磨接触；不得将绕行当作表面加工轨迹。');
     return{status:'success',path,waypoints:found.waypoints,durationSeconds:found.duration,lengthMm:found.length,orientation,checkedIntervals:context.checkedIntervals,warnings};
   }catch(error){
+    if(error instanceof Error && error.message.includes('已取消'))return{status:'failure',code:'cancelled',message:error.message};
     if(error instanceof GenericMotionCancelled)return{status:'failure',code:'cancelled',message:'路径规划已取消，未返回部分结果。'};
     if(error instanceof PlanningFailure){const result:GrindingFailure={status:'failure',code:error.code==='sample_limit'?'resource_limit':error.code,message:error.message};if(error.failedTarget!==undefined)result.failedTarget=error.failedTarget;return result;}throw error;
   }
+finally { context?.collision.dispose(); }
 }

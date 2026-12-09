@@ -5,6 +5,7 @@ import { ProjectRepository, type ProjectBackend } from '../src/projects/reposito
 import { createSimulationProject, projectName, projectSummary, validateProjectModelWorld, validateSimulationProject, type SimulationProject } from '../src/projects/schema';
 import { addReferenceFrame, addToolFrame, createFrameGraph, reparentFrameObject, identityPose } from '../src/workspace/frame-graph';
 import { captureProgramPointToPath, createProgramPath, createRobotProgram } from '../src/workspace/program';
+import type { SceneSurface } from '../src/surface/types';
 
 const ID = 'irb1100-4-0.58';
 const cover = 'data:image/png;base64,iVBORw0KGgo=';
@@ -48,6 +49,32 @@ describe('durable simulation projects', () => {
     const project = populated();
     expect(validateSimulationProject(JSON.parse(JSON.stringify(project)))).toEqual(project);
   });
+  it('saves and reopens imported geometry beyond the former mesh, project and byte limits', async () => {
+    const { repository } = fixture(), project = await repository.create('Large model', ID);
+    const coordinate = 123456.78901234567, normal = 1 / Math.sqrt(3), triangleCount = 200_001;
+    const triangle = [coordinate, coordinate, coordinate, coordinate + 1, coordinate - 1, coordinate, coordinate + 1, coordinate, coordinate - 1];
+    const surface: SceneSurface = {
+      id: 'large-model', name: 'Large model', revision: 0, visible: true, pose: identityPose(),
+      source: { name: 'large.obj', format: 'obj', unit: 'mm' },
+      mesh: {
+        positions: Array.from({ length: triangleCount * 9 }, (_, index) => triangle[index % 9]),
+        normals: Array(triangleCount * 9).fill(normal),
+      },
+    };
+    project.scene.surfaces = [surface, ...Array.from({ length: 32 }, (_, index) => ({
+      ...surface, id: `small-model-${index}`, mesh: { positions: triangle.slice(), normals: Array(9).fill(normal) },
+    }))];
+    expect(JSON.stringify(project).length).toBeGreaterThan(64 * 1024 * 1024);
+    await repository.saveScene(project.id, project.scene);
+    const restored = await repository.load(project.id), surfaces = restored.scene.surfaces!;
+    expect(surfaces).toHaveLength(33);
+    expect(surfaces[0].mesh.positions).toHaveLength(triangleCount * 9);
+    expect(surfaces[0].mesh.positions.slice(-9)).toEqual(triangle);
+    expect(surfaces[0].mesh.normals.slice(-9)).toEqual(Array(9).fill(normal));
+    expect(surfaces[32].id).toBe('small-model-31');
+    surfaces[0].mesh.positions[0] = 0;
+    expect(surface.mesh.positions[0]).toBe(coordinate);
+  }, 60_000);
   it('requires a name and a catalog robot, rejects corrupt trees and invalid source or thumbnail data', () => {
     for (const name of ['', '  ', 'a'.repeat(81), '\u0000']) expect(() => projectName(name)).toThrow();
     expect(projectName('  工件 A  ')).toBe('工件 A');

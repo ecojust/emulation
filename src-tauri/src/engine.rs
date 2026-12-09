@@ -11,6 +11,7 @@ use emulation_core::generic_collision::{
 };
 use emulation_core::{
     collision::{check_collisions, CollisionRequest, CollisionResult},
+    path_collision::{check_path_collisions, PathCollisionRequest, PathCollisionResult},
     endpoint_inspection::{inspect_endpoint_with_cancel, EndpointInspectionRequest},
     generic_endpoint_inspection::{
         inspect_generic_endpoint_with_cancel, GenericEndpointRequest, GenericIkSolution,
@@ -22,6 +23,7 @@ use emulation_core::{
     grinding::{plan_grinding, GrindingRequest, GrindingResult},
     pendant_jog::{jog_step, JogRequest, JogResult},
     surface::{plan_surface, SurfaceRequest, SurfaceResult},
+    projection::{plan_projection, ProjectionRequest, ProjectionResult},
     planner::plan_move_l_with_cancel,
     program::{export_program_with_cancel, ProgramExportRequest, ProgramFile},
     types::{IkSolution, PlanRequest, PlanResult},
@@ -48,8 +50,15 @@ pub enum Work {
         request: GenericCollisionRequest,
         source: CollisionMeshSource,
     },
+    PathCollision(PathCollisionRequest),
+    #[cfg(feature = "model-cache")]
+    GenericPathCollision {
+        request: PathCollisionRequest,
+        source: CollisionMeshSource,
+    },
     Grinding(GrindingRequest),
     Surface(SurfaceRequest),
+    Projection(ProjectionRequest),
     Jog(JogRequest),
     Export(ProgramExportRequest),
     Collision(CollisionRequest),
@@ -62,8 +71,10 @@ pub enum Reply {
     InspectGenericEndpoint(Vec<GenericIkSolution>),
     #[cfg(feature = "model-cache")]
     GenericCollision(Vec<CollisionResult>),
+    PathCollision(PathCollisionResult),
     Grinding(GrindingResult),
     Surface(SurfaceResult),
+    Projection(ProjectionResult),
     Jog(JogResult),
     Export(ProgramFile),
     Collision(Vec<CollisionResult>),
@@ -112,6 +123,24 @@ fn generic_collision_work(
         models.get(&request.model_id).expect("model loaded"),
         cancelled,
     )
+}
+
+#[cfg(feature = "model-cache")]
+fn generic_path_collision_work(
+    models: &mut HashMap<String, GenericCollisionModel>,
+    request: &PathCollisionRequest,
+    source: &CollisionMeshSource,
+    cancelled: &AtomicBool,
+) -> Result<PathCollisionResult, String> {
+    if cancelled.load(Ordering::Acquire) { return Err("计算已取消".into()); }
+    emulation_core::path_collision::validate_path_collision_request(request)?;
+    if !models.contains_key(&request.model_id) {
+        if models.len() >= 4 { return Err("原生机器人网格缓存已达上限".into()); }
+        let model = GenericCollisionModel::load(&request.model_id, |part| source.read(part, cancelled), cancelled)?;
+        if cancelled.load(Ordering::Acquire) { return Err("计算已取消".into()); }
+        models.insert(request.model_id.clone(), model);
+    }
+    check_path_collisions(request, models.get(&request.model_id), cancelled)
 }
 
 type Response = Result<Reply, String>;
@@ -206,12 +235,18 @@ impl Engine {
                             &job.cancelled,
                         )
                         .map(Reply::GenericCollision),
+                        Work::PathCollision(request) => check_path_collisions(&request, None, &job.cancelled).map(Reply::PathCollision),
+                        #[cfg(feature = "model-cache")]
+                        Work::GenericPathCollision { request, source } => generic_path_collision_work(
+                            &mut generic_models, &request, &source, &job.cancelled,
+                        ).map(Reply::PathCollision),
                         Work::Grinding(request) => {
                             Ok(Reply::Grinding(plan_grinding(&request, &job.cancelled)))
                         }
                         Work::Surface(request) => {
                             Ok(Reply::Surface(plan_surface(&request, &job.cancelled)))
                         }
+                        Work::Projection(request) => Ok(Reply::Projection(plan_projection(&request, &job.cancelled))),
                         Work::Jog(request) => Ok(Reply::Jog(jog_step(&request, &job.cancelled))),
                         Work::Export(request) => {
                             export_program_with_cancel(&request, &job.cancelled)
@@ -359,6 +394,47 @@ mod tests {
         types::Target,
     };
 
+    fn path_collision_request() -> PathCollisionRequest {
+        use emulation_core::{path_collision::PathCollisionSurface, types::Pose};
+        let pose = Pose { position: [0.; 3], orientation: [1., 0., 0., 0.] };
+        PathCollisionRequest { model_id: "irb1100-4-0.58".into(), base_pose: pose.clone(), samples: vec![[0.; 6]],
+            surfaces: vec![PathCollisionSurface { id: "model".into(), pose, positions: vec![-300., -300., 40., 300., -300., 40., 0., 300., 40.] }] }
+    }
+
+    #[test]
+    fn path_collision_worker_uses_meshes_and_rejects_precancellation() {
+        let engine = Engine::new();
+        engine.cancel("path-cancelled");
+        assert!(engine.submit("path-cancelled".into(), Work::PathCollision(path_collision_request())).is_err());
+        let result = engine.submit("path-contact".into(), Work::PathCollision(path_collision_request())).unwrap().blocking_recv().unwrap().unwrap();
+        match result {
+            Reply::PathCollision(result) => assert_eq!(result.status, emulation_core::path_collision::PathCollisionStatus::Collision),
+            _ => panic!("wrong native result"),
+        }
+    }
+
+    #[test]
+    fn path_collision_has_one_pending_foreground_slot_and_latest_request_wins() {
+        let active = Arc::new(AtomicBool::new(false));
+        let engine = Engine { shared: Arc::new(Shared {
+            queue: Mutex::new(Queue { active: Some(("old-work".into(), active.clone(), false)), ..Queue::default() }),
+            changed: Condvar::new(),
+        }) };
+        let old = engine.submit("old-path".into(), Work::PathCollision(path_collision_request())).unwrap();
+        let latest = engine.submit("new-path".into(), Work::PathCollision(path_collision_request())).unwrap();
+        assert!(active.load(Ordering::Acquire));
+        assert!(old.blocking_recv().unwrap().is_err());
+        {
+            let queue = engine.shared.queue.lock().unwrap();
+            assert_eq!(queue.pending.as_ref().unwrap().id, "new-path");
+            assert!(queue.background.is_none() && queue.endpoint.is_none());
+        }
+        engine.cancel("old-path");
+        assert!(engine.shared.queue.lock().unwrap().pending.is_some());
+        engine.cancel("new-path");
+        assert!(latest.blocking_recv().unwrap().is_err());
+    }
+
     fn request() -> PlanRequest {
         let model = get_robot_model("irb1100-4-0.58").unwrap();
         let pose = forward_kinematics(&model, &model.ready_joints)
@@ -424,6 +500,7 @@ mod tests {
             clearance_mm: 1.,
             speed_mm_per_second: 100.,
             allow_detours: false,
+            auto_adjust: false, check_robot: true, collision_meshes: vec![],
         }
     }
 
@@ -483,6 +560,24 @@ mod tests {
             "controlIndices":[0,1,2,3], "sampling":{"mode":"spacing","u":10.,"v":10.},
             "normalSign":1, "maxNormalStepDeg":5., "maxPoints":64
         })).unwrap()
+    }
+
+    #[test]
+    fn projection_worker_returns_native_geometry_and_honors_precancel() {
+        use emulation_core::{projection::ProjectionSettings, surface::SurfaceAnchor};
+        let request = ProjectionRequest {
+            mesh: surface_request().mesh,
+            anchor: SurfaceAnchor { triangle_index: 0, barycentric: [0.5, 0., 0.5] },
+            settings: ProjectionSettings { width_mm: 8., height_mm: 8., u_spacing_mm: 4., v_spacing_mm: 4., offset_mm: 10., reverse_normal: false },
+            max_normal_step_deg: 30., max_points: 256,
+        };
+        let engine = Engine::new();
+        engine.cancel("projection-cancelled");
+        assert!(engine.submit("projection-cancelled".into(), Work::Projection(request.clone())).is_err());
+        let reply = engine.submit("projection-valid".into(), Work::Projection(request)).unwrap().blocking_recv().unwrap().unwrap();
+        let Reply::Projection(ProjectionResult::Success(result)) = reply else { panic!("expected projection geometry"); };
+        assert_eq!(result.points.len(), 9);
+        assert_eq!(result.row_offsets, vec![0, 3, 6]);
     }
 
     #[test]
@@ -1166,6 +1261,26 @@ mod tests {
             source,
             directory,
         )
+    }
+
+    #[cfg(feature = "model-cache")]
+    #[test]
+    fn generic_path_collision_never_clears_missing_or_cancelled_cached_meshes() {
+        let (generic, source, directory) = generic_collision_fixture();
+        let mut request = path_collision_request();
+        request.model_id = generic.model_id;
+        request.samples = generic.solutions.iter().map(|sample| sample.joints).collect();
+        let mut models = HashMap::new();
+        assert!(generic_path_collision_work(&mut models, &request, &source, &AtomicBool::new(true)).is_err());
+        assert!(models.is_empty());
+        assert!(generic_path_collision_work(&mut models, &request, &source, &AtomicBool::new(false)).is_err());
+        assert!(models.is_empty());
+        let engine = Engine::new();
+        let result = engine.submit("missing-path-mesh".into(), Work::GenericPathCollision { request, source }).unwrap().blocking_recv().unwrap();
+        assert!(result.is_err());
+        let recovered = engine.submit("recovered-path-check".into(), Work::PathCollision(path_collision_request())).unwrap().blocking_recv().unwrap();
+        assert!(matches!(recovered, Ok(Reply::PathCollision(_))));
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[cfg(feature = "model-cache")]

@@ -2,6 +2,7 @@
 
 use emulation_core::{
     collision::{CollisionRequest, CollisionResult},
+    path_collision::{PathCollisionRequest, PathCollisionResult},
     endpoint_inspection::EndpointInspectionRequest,
     generic_collision::GenericCollisionRequest,
     generic_endpoint_inspection::{GenericEndpointRequest, GenericIkSolution},
@@ -10,6 +11,7 @@ use emulation_core::{
     grinding::{GrindingRequest, GrindingResult},
     program::ProgramExportRequest,
     surface::{SurfaceRequest, SurfaceResult},
+    projection::{ProjectionRequest, ProjectionResult},
     types::{IkSolution, PlanRequest, PlanResult},
 };
 use emulation_desktop::{
@@ -265,6 +267,18 @@ async fn generate_surface_path(
 }
 
 #[tauri::command]
+async fn generate_surface_projection(
+    engine: State<'_, Arc<Engine>>,
+    request_id: String,
+    request: ProjectionRequest,
+) -> Result<ProjectionResult, String> {
+    match engine.submit(request_id, Work::Projection(request))?.await.map_err(|_| "平面投影未完成")?? {
+        Reply::Projection(result) => Ok(result),
+        _ => Err("原生平面投影返回类型错误".into()),
+    }
+}
+
+#[tauri::command]
 async fn solve_generic_motion(
     engine: State<'_, Arc<Engine>>,
     request_id: String,
@@ -345,6 +359,27 @@ async fn check_collisions(
     {
         Reply::Collision(results) => Ok(results),
         _ => Err("原生干涉检查返回类型错误".into()),
+    }
+}
+
+#[tauri::command]
+async fn check_path_collisions(
+    engine: State<'_, Arc<Engine>>,
+    cache: State<'_, model_cache::ModelCacheState>,
+    request_id: String,
+    request: PathCollisionRequest,
+) -> Result<PathCollisionResult, String> {
+    // Only pinned catalog files enter the worker; imported geometry comes from
+    // the project and is validated before BVH construction. No IPC file paths.
+    let work = if emulation_core::model::get_robot_model(&request.model_id).is_some() {
+        Work::PathCollision(request)
+    } else {
+        let source = cache.cache()?.collision_source(&request.model_id)?;
+        Work::GenericPathCollision { request, source }
+    };
+    match engine.submit(request_id, work)?.await.map_err(|_| "路径碰撞检查未完成")?? {
+        Reply::PathCollision(result) => Ok(result),
+        _ => Err("原生路径碰撞检查返回类型错误".into()),
     }
 }
 
@@ -513,7 +548,9 @@ fn main() {
             check_generic_collisions,
             plan_grinding_path,
             generate_surface_path,
+            generate_surface_projection,
             check_collisions,
+            check_path_collisions,
             inspect_endpoint,
             cancel_motion,
             save_program,

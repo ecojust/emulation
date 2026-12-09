@@ -14,6 +14,8 @@ export type GrindingRobot = { kind: 'abb'; modelId: RobotId }
 export interface GrindingInput {
   /** Preserve every input target position and orientation, in world coordinates. */
   targets: Pose[];
+  /** Replan target orientations about local Z, starting at the selected first target. */
+  autoAdjust?: boolean;
   clearanceMm: number;
   speedMmPerSecond: number;
 }
@@ -29,6 +31,9 @@ export interface GrindingRequest extends GrindingInput {
   toolRadiusMm: number;
   startJoints: JointAngles;
   zones: CollisionZone[];
+  /** Imported mesh robot checks default on. Tool and exclusion-zone checks remain enabled. */
+  checkRobot?: boolean;
+  collisionMeshes?: { id: string; positions: number[] }[];
 }
 export interface GrindingWaypoint {
   pose: Pose;

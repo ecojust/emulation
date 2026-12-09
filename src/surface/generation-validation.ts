@@ -55,11 +55,11 @@ function regionalChart(request: SurfaceRequest) {
   }
   return{project,at,inside,planarRectangle};
 }
-/** Copy a bounded snapshot before asynchronous native or browser computation. */
+/** Validate and copy a snapshot before asynchronous native or browser computation. */
 export function validateSurfaceRequest(raw: unknown): SurfaceRequest {
   requireValue(record(raw) && record(raw.mesh),'请求');
   const {positions,normals}=raw.mesh;
-  requireValue(Array.isArray(positions) && positions.length>=9 && positions.length%9===0 && positions.length<=SURFACE_LIMITS.triangles*9,'模型三角面数量');
+  requireValue(Array.isArray(positions) && positions.length>=9 && positions.length%9===0,'模型三角面数量');
   requireValue(Array.isArray(normals) && normals.length===positions.length,'模型法向量数量');
   requireValue(positions.every(n=>typeof n==='number' && Number.isFinite(n) && Math.abs(n)<=SURFACE_LIMITS.coordinateMm),'模型坐标');
   requireValue(normals.every(n=>typeof n==='number' && Number.isFinite(n)),'模型法向量');

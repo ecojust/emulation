@@ -19,6 +19,9 @@ import { createSurfaceVisual, updateSurfaceVisual, disposeSurfaceVisual, createS
   updateSurfaceRegionVisual, pickSurface, surfaceDiagnostics,
   type SurfaceVisual, type SurfaceRegionVisual, type SceneSurfaceRegion } from './surface-visuals';
 export type { SceneSurfaceRegion } from './surface-visuals';
+import { createSurfaceProjectionVisual, updateSurfaceProjectionVisual,
+  type SurfaceProjectionVisual, type SceneSurfaceProjection } from './projection-visuals';
+export type { SceneSurfaceProjection } from './projection-visuals';
 import "./scene.css";
 
 export interface ScenePath {
@@ -78,8 +81,10 @@ export interface RobotSceneProps {
   sceneSurfaces?: readonly SceneSurface[];
   selectedSurfaceId?: string | null;
   surfacePickingEnabled?: boolean;
+  surfacePickContextKey?: string | null;
   surfacePickSurfaceId?: string | null;
   surfaceRegion?: SceneSurfaceRegion | null;
+  surfaceProjection?: SceneSurfaceProjection | null;
   onSurfacePick?: (point: SurfacePick) => void;
   onSelectSurface?: (id: string) => void;
 }
@@ -140,6 +145,7 @@ interface SceneState {
   surfaces: Map<string, SurfaceVisual>;
   surfaceRegion: SurfaceRegionVisual;
   surfaceRegionSource: SceneSurfaceRegion | null;
+  surfaceProjection: SurfaceProjectionVisual;
   surfacePickingEnabled: boolean;
   selectedPoint: THREE.Group;
   selectedPointCaption: THREE.Sprite;
@@ -552,6 +558,7 @@ function updateSurfaces(state: SceneState, props: RobotSceneProps): void {
   state.surfaceRegionSource = props.surfaceRegion ?? null;
   state.surfacePickingEnabled = Boolean(props.surfacePickingEnabled);
   updateSurfaceRegionVisual(state.surfaceRegion, props.surfaceRegion, surfaces);
+  updateSurfaceProjectionVisual(state.surfaceProjection, props.surfaceProjection);
   state.renderer.domElement.style.cursor = props.surfacePickingEnabled ? 'crosshair' : '';
   adjustSurfaceClipping(state);
   state.renderer.shadowMap.needsUpdate = true;
@@ -795,6 +802,7 @@ function updateDiagnostics(state: SceneState): void {
   canvas.dataset.dangerZone = JSON.stringify(dangerZones[0] ?? { enabled: false });
   canvas.dataset.scenePaths = JSON.stringify([...state.scenePaths.values()].map(visual => ({
     id: visual.source.id, name: visual.source.name, selected: Boolean(visual.source.selected), visible: visual.root.visible,
+    pointFrames: visual.root.visible && visual.axes.visible ? visual.source.points.length : 0,
     points: visual.source.points.map(point => ({ id: point.id, name: point.name ?? point.id, position: point.pose.position, orientation: point.pose.orientation })),
   })));
   canvas.dataset.pathTargetAxes = JSON.stringify([...state.scenePaths.values()].map(visual => {
@@ -810,6 +818,8 @@ function updateDiagnostics(state: SceneState): void {
   canvas.dataset.surfacePicking = String(state.surfacePickingEnabled);
   canvas.dataset.surfaceRegion = JSON.stringify(state.surfaceRegionSource);
   canvas.dataset.surfaceRegionVisible = String(state.surfaceRegion.root.visible);
+  canvas.dataset.surfaceProjection = JSON.stringify(state.surfaceProjection.source);
+  canvas.dataset.surfaceProjectionVisible = String(state.surfaceProjection.root.visible);
   canvas.dataset.selectedPointId = state.selectedPointId ?? "";
   canvas.dataset.selectedPointPose = state.selectedPoint.visible ? JSON.stringify({
     position: state.selectedPoint.position.toArray().map(value => value / SCALE),
@@ -977,9 +987,10 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
     helper.visible = false;
     scene.add(helper);
     const surfaceRegion = createSurfaceRegionVisual(); scene.add(surfaceRegion.root);
+    const surfaceProjection = createSurfaceProjectionVisual(); scene.add(surfaceProjection.root);
     const local: SceneState = { scene, camera, controls, renderer, robot, ghost, frames, tcp, flange, jointHighlight, selectedJointIndex: null, referenceFrames: new Map(), tools: new Map(), target, path, start, links: [], ghostLinks: [], zeroInverse: [], dirty: true,
       zoomTarget: 1, jogObject, zoneObject, targetObject, manipulatedPointId: null, manipulationTarget: "none", manipulatedZoneId: null, transform, finishDrag: () => {}, draggingPointer: null, dangerZones: new Map(),
-      scenePaths: new Map(), surfaces: new Map(), surfaceRegion, surfaceRegionSource: null, surfacePickingEnabled: false, selectedPoint, selectedPointCaption, selectedPointText: "POINT", selectedPointId: null,
+      scenePaths: new Map(), surfaces: new Map(), surfaceRegion, surfaceRegionSource: null, surfaceProjection, surfacePickingEnabled: false, selectedPoint, selectedPointCaption, selectedPointText: "POINT", selectedPointId: null,
       genericLinks: [], genericFocus: null, genericFocusLocal: null, genericRadius: 1, genericModelId: null, genericJoints: [], robotJoints: [], grid, ground, key };
     const updateTheme = () => applySceneTheme(local);
     updateTheme();
@@ -1042,14 +1053,14 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
       return local.manipulationTarget === "tcp" && !current.zoneManipulationEnabled && Boolean(current.robotPresent !== false && current.jogEnabled);
     };
     let surfacePointer: { id: number; x: number; y: number; moved: boolean; picking: boolean;
-      surfaceId: string | null; camera: THREE.Vector3; rotation: THREE.Quaternion; focus: THREE.Vector3 } | null = null;
+      surfaceId: string | null; contextKey: string | null; camera: THREE.Vector3; rotation: THREE.Quaternion; focus: THREE.Vector3 } | null = null;
     const clearSurfacePointer = () => { surfacePointer = null; };
     const onPointerDown = (event: PointerEvent) => {
       const current = latest.current;
       surfacePointer = event.button === 0 && event.isPrimary && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
         && local.draggingPointer === null && (current.surfacePickingEnabled || current.onSelectSurface)
         ? { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false, picking: Boolean(current.surfacePickingEnabled),
-          surfaceId: current.surfacePickSurfaceId ?? null, camera: camera.position.clone(), rotation: camera.quaternion.clone(), focus: controls.target.clone() } : null;
+          surfaceId: current.surfacePickSurfaceId ?? null, contextKey: current.surfacePickContextKey ?? null, camera: camera.position.clone(), rotation: camera.quaternion.clone(), focus: controls.target.clone() } : null;
       if (!targetIsEnabled() || (local.manipulationTarget === "tcp" && latest.current.jogPending) || (local.manipulationTarget === "target" && latest.current.targetRotationPending) || !transform.enabled || event.button !== 0 || local.draggingPointer !== null) return;
       scene.updateMatrixWorld(true);
       transform.pointerHover(pointer(event));
@@ -1087,6 +1098,7 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
       const current = latest.current;
       if (event.type !== 'pointercancel' && event.button === 0 && started?.id === event.pointerId && !started.moved
         && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && local.draggingPointer === null
+        && started.contextKey === (current.surfacePickContextKey ?? null)
         && started.picking === Boolean(current.surfacePickingEnabled) && started.surfaceId === (current.surfacePickSurfaceId ?? null)
         && Math.hypot(event.clientX - started.x, event.clientY - started.y) <= 3
         && camera.position.distanceToSquared(started.camera) < 1e-14 && controls.target.distanceToSquared(started.focus) < 1e-14
@@ -1419,7 +1431,7 @@ const RobotScene = forwardRef<RobotSceneHandle, RobotSceneProps>(function RobotS
 
   useEffect(() => {
     if (state.current) updateSurfaces(state.current, props);
-  }, [props.sceneSurfaces, props.selectedSurfaceId, props.surfaceRegion, props.surfacePickingEnabled, mounted]);
+  }, [props.sceneSurfaces, props.selectedSurfaceId, props.surfaceRegion, props.surfaceProjection, props.surfacePickingEnabled, mounted]);
 
   useEffect(() => {
     const local = state.current;

@@ -7,6 +7,7 @@ import { activeToolTcpPose, pathPointToWorld, robotBaseWorldPose, type FrameGrap
 import type { ProgramPath } from '../workspace/program';
 import { validateSurfacePath, validateSurfaceUvSettings } from '../workspace/surface-path';
 import { generateSurfacePath } from './generate';
+import { manualSurfaceNormal } from './manual-picking';
 import { validateSurfaceRequest, validateSurfaceResult } from './generation-validation';
 import type { SurfaceRequest, SurfaceSuccess } from './generation-types';
 import type { SceneSurface } from './types';
@@ -46,13 +47,14 @@ export function surfacePathGeometryReason(path: ProgramPath, graph: FrameGraph, 
     const region = validateSurfacePath(path.surface), surface = surfaces.find(item => item.id === region.surfaceId);
     if (!surface) return '路径关联的工件模型已删除，请重新选择模型表面。';
     if (region.invalidated || surface.revision !== region.surfaceRevision) return '工件模型或路径已改变，表面区域已失效，请重新点选。';
-    const sign = region.kind === 'uv' && region.settings?.reverseNormal ? -1 : 1;
+    const sign = region.kind !== 'region' && region.settings?.reverseNormal ? -1 : 1;
     for (const point of region.points) {
       if (point.pick.surfaceId !== surface.id || point.pick.surfaceRevision !== surface.revision) return '表面点来自不同模型或旧的模型位置，请重新点选。';
       validateSurfacePickReference(point.pick, surface);
       const actual = evaluateSurfaceAnchor(surface, point.pick), world = pathPointToWorld(graph, path.id, point.pose);
       if (distance(world.position, actual.position) > 1e-4) return '路径点已离开其模型表面，请重新点选区域。';
-      const expected = actual.normal.map(value => value * sign);
+      const normal = region.kind === 'manual' ? manualSurfaceNormal(surface, point.pick.triangleIndex) : actual.normal;
+      const expected = normal.map(value => value * sign);
       if (distance(toolZ(world), expected) > 1e-5) return '路径点的工具 Z 轴与模型表面法向不一致，请重新生成。';
     }
     return null;

@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { planSurfaceReference } from '../src/surface/reference';
-import { validateSurfaceResult } from '../src/surface/generation-validation';
+import { validateSurfaceRequest, validateSurfaceResult } from '../src/surface/generation-validation';
 import { quaternionDistanceDeg, quaternionToMatrix } from '../src/robot/kinematics';
 import type { SurfaceAnchor, SurfaceMesh } from '../src/surface/types';
 import type { SurfaceRequest, SurfaceResult, SurfaceSuccess } from '../src/surface/generation-types';
@@ -88,3 +88,17 @@ it('native and browser paths agree on positions, normals, UV order, spacing and 
   }
 });
 it('reference observes cancellation during mesh work and returns no partial points',()=>{let checks=0;const result=planSurfaceReference(input(grid(20,20),200,200),()=>++checks>12);expect(result).toMatchObject({status:'failure',code:'cancelled'});expect(result).not.toHaveProperty('points');});
+
+
+it('generates UV paths on meshes beyond 100000 triangles and retains high-index anchors',()=>{
+  const request=input(),patch=request.mesh,prefix=100_000;
+  const positions:number[]=[],normals:number[]=[];
+  // Valid perpendicular faces exercise validation without adding UV chart work.
+  for(let i=0;i<prefix;i++){positions.push(100,0,0,100,1,0,100,0,1);normals.push(1,0,0,1,0,0,1,0,0);}
+  positions.push(...patch.positions);normals.push(...patch.normals);
+  request.mesh={positions,normals};request.boundary.forEach(anchor=>{anchor.triangleIndex+=prefix;});
+  const snapshot=validateSurfaceRequest(request),result=checked(snapshot,planSurfaceReference);
+  expect(result.points).toHaveLength(9);
+  expect(result.points.every(point=>point.anchor.triangleIndex>=prefix)).toBe(true);
+  expect(result.points[0].pose.position).toEqual([0,0,0]);
+});

@@ -2,14 +2,15 @@ import catalog from '../catalog/catalog.json';
 import { validateSourceProject, type SourceProject } from '../programming/documents';
 import { composePose, normalizePose, pathPointToWorld, pathWorldPose, referenceWorldPose, robotBaseWorldPose, toolTcpWorldPose, toolWorldPose, type Attachment, type FrameGraph, type FrameParent } from '../workspace/frame-graph';
 import { getProgramProfile } from '../workspace/program-templates';
-import { assertSurfacePathProgram, normalizeSurfacePathReferences, type RobotProgram } from '../workspace/program';
+import { assertSurfacePathProgram, normalizeSurfacePathReferences, validatePathPlanningSettings, type RobotProgram } from '../workspace/program';
 import { validateSurfacePath } from '../workspace/surface-path';
+import { validatePathCollisionSettings } from '../workspace/path-collision-settings';
 import type { SceneSurface } from '../surface/types';
 import { validateSceneSurfaces, validateSurfacePickReference } from '../surface/validation';
 import { createDefaultDangerZone, type DangerZoneDraft, type WorkspaceView } from '../workspace/useWorkspace';
 import type { JointAngles, Pose, Vec3 } from '../robot/types';
 
-export const PROJECT_LIMITS = { projects: 128, bytes: 64 * 1024 * 1024, thumbnailBytes: 1024 * 1024, points: 4096, paths: 256, coordinateMm: 1_000_000, cameraUnits: 1000 } as const;
+export const PROJECT_LIMITS = { projects: 128, thumbnailBytes: 1024 * 1024, points: 4096, paths: 256, coordinateMm: 1_000_000, cameraUnits: 1000 } as const;
 export interface ProjectCamera { position: Vec3; target: Vec3 }
 export interface ProjectModelScene { robotPresent: boolean; joints: JointAngles; graph: FrameGraph; program: RobotProgram }
 export interface ProjectScene {
@@ -70,7 +71,7 @@ function validateProgram(raw: unknown, id: string): RobotProgram {
   const refs = new Set<string>(), points = new Map(raw.points.map((point: any) => [point.id, point]));
   for (const path of raw.paths) {
     projectName(path.name); requireValue(Array.isArray(path.pointIds), '路径点列表');
-    if (path.planning !== undefined) requireValue(path.planning?.kind === 'grinding' && Number.isFinite(path.planning.clearanceMm) && path.planning.clearanceMm >= 0 && path.planning.clearanceMm <= 1000, '打磨设置');
+    if (path.planning !== undefined) validatePathPlanningSettings(path.planning);
     for (const pointId of path.pointIds) { const point = points.get(pointId) as any; requireValue(point && point.pathId === path.id && !refs.has(pointId), '路径点引用'); refs.add(pointId); }
   }
   requireValue(refs.size === points.size, '孤立路径点');
@@ -87,6 +88,11 @@ function validateProgram(raw: unknown, id: string): RobotProgram {
   const result = structuredClone(raw) as unknown as RobotProgram;
   let totalPoints = result.points.length;
   for (const path of result.paths) {
+    if (path.planning !== undefined) (path as { planning?: typeof path.planning }).planning = validatePathPlanningSettings(path.planning);
+    if (path.collision !== undefined) {
+      const collision = validatePathCollisionSettings(path.collision);
+      (path as { collision?: typeof collision }).collision = collision;
+    }
     if (path.surface !== undefined) {
       const surface = validateSurfacePath(path.surface);
       (path as { surface?: typeof surface }).surface = surface; totalPoints += surface.points.length;
@@ -173,7 +179,6 @@ export function validateSimulationProject(raw: unknown): SimulationProject {
   for (const [id, source] of Object.entries(raw.sources)) { modelId(id); sources[id] = validateSourceProject(source, id); }
   if (raw.thumbnail !== null) validateThumbnail(raw.thumbnail);
   const result: SimulationProject = { schemaVersion: 2, id: raw.id, name, createdAt: raw.createdAt, updatedAt: raw.updatedAt, revision: raw.revision, scene: validateProjectScene(raw.scene), sources, thumbnail: raw.thumbnail };
-  requireValue(new TextEncoder().encode(JSON.stringify(result)).byteLength <= PROJECT_LIMITS.bytes, '项目超过64 MiB');
   return result;
 }
 export function createSimulationProject(name: string, robotId: string, id: string = crypto.randomUUID(), now = new Date().toISOString()): SimulationProject {

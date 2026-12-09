@@ -15,7 +15,7 @@ function glb(options: { scale?: number[]; positions?: number[]; normals?: number
     nodes: [{ mesh: 0, translation: [.01, .02, .03], scale: options.scale ?? [2, 3, 4] }],
     meshes: [{ primitives: [{ attributes: { POSITION: 0, ...(normals ? { NORMAL: 1 } : {}) } }] }],
     buffers: [{ byteLength: floats.byteLength }], bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: positions.length * 4 }, ...(normals ? [{ buffer: 0, byteOffset: positions.length * 4, byteLength: normals.length * 4 }] : [])],
-    accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [0, 0, 0], max: [1, 1, 1] }, ...(normals ? [{ bufferView: 1, componentType: 5126, count: 3, type: 'VEC3' }] : [])] };
+    accessors: [{ bufferView: 0, componentType: 5126, count: positions.length / 3, type: 'VEC3', min: [0, 0, 0], max: [1, 1, 1] }, ...(normals ? [{ bufferView: 1, componentType: 5126, count: positions.length / 3, type: 'VEC3' }] : [])] };
   options.json?.(doc);
   const json = new TextEncoder().encode(JSON.stringify(doc)), jsonSize = Math.ceil(json.byteLength / 4) * 4;
   const bytes = new ArrayBuffer(28 + jsonSize + floats.byteLength), view = new DataView(bytes), array = new Uint8Array(bytes);
@@ -57,6 +57,58 @@ describe('self-contained workpiece import', () => {
     closeArray(model.mesh.normals, [0, -.6, -.8, 0, -.6, -.8, 0, -.6, -.8]);
     expect(model.source.unit).toBe('m');
   });
+  it.each([
+    ['reversed', [0, 0, -1]],
+    ['tangent', [1, 0, 0]],
+    ['nearly tangent', [1, 0, 1e-7]],
+    ['zero', [0, 0, 0]],
+    ['nonfinite', [NaN, 0, 1]],
+  ] as const)('reconstructs %s source normals in OBJ and mirrored GLB without changing geometry', async (_name, normal) => {
+    const obj = triangle.replace('f 1 2 3', `vn ${normal.join(' ')}\nf 1//1 2//1 3//1`);
+    const model = await importSurface(file('normals.obj', obj));
+    expect(model.mesh.positions).toEqual([0, 0, 0, 10, 0, 0, 0, 10, 0]);
+    expect(model.mesh.normals).toEqual([0, 0, 1, 0, 0, 1, 0, 0, 1]);
+    const mirrored = await importSurface(file('normals.glb', glb({ scale: [-2, 3, 4], normals: [...normal, ...normal, ...normal] })));
+    closeArray(mirrored.mesh.positions, [10, -30, 20, 10, -30, 3020, -1990, -30, 20]);
+    closeArray(mirrored.mesh.normals, [0, -1, 0, 0, -1, 0, 0, -1, 0]);
+    for (const imported of [model, mirrored]) {
+      const restored = validateSceneSurface(JSON.parse(JSON.stringify(imported)));
+      expect(restored.mesh).toEqual(imported.mesh);
+      const pick = evaluateSurfaceAnchor(restored, { triangleIndex: 0, barycentric: [.2, .3, .5] });
+      expect(Math.hypot(...pick.normal)).toBeCloseTo(1, 10);
+    }
+  });
+  it('repairs only incompatible OBJ corner normals while preserving valid shading normals and face winding', async () => {
+    const obj = 'v 0 0 0\nv 10 0 0\nv 0 10 0\nv 10 10 0\n'
+      + 'vn 0 .6 .8\nvn 0 0 -1\nvn 1 0 0\nf 1//1 2//2 3//3\nf 2//2 3//2 4//2\n';
+    const model = await importSurface(file('mixed.obj', obj));
+    expect(model.mesh.positions).toEqual([0, 0, 0, 10, 0, 0, 0, 10, 0, 10, 0, 0, 0, 10, 0, 10, 10, 0]);
+    closeArray(model.mesh.normals.slice(0, 3), [0, .6, .8]);
+    closeArray(model.mesh.normals.slice(3, 9), [0, 0, 1, 0, 0, 1]);
+    closeArray(model.mesh.normals.slice(9), [0, 0, -1, 0, 0, -1, 0, 0, -1]);
+    expect(() => validateSceneSurface(model)).not.toThrow();
+  });
+  it('keeps generated STL smooth normals in each face hemisphere across a wide connected fan', async () => {
+    const rays = Array.from({ length: 10 }, (_, i) => [Math.cos(i * Math.PI / 6), Math.sin(i * Math.PI / 6), 10]);
+    const triangles = rays.slice(0, -1).map((ray, i) => [0, 0, 0, ...ray, ...rays[i + 1]]);
+    const model = await importSurface(file('fan.stl', stl(triangles)));
+    expect(model.mesh.positions).toEqual(triangles.flat().map(Math.fround));
+    expect(model.mesh.normals).toHaveLength(81);
+    expect(() => validateSceneSurface(model)).not.toThrow();
+    // Endpoint corner sums used to face against their own triangle. They now
+    // use that face's normal, while the interior still receives smoothing.
+    closeArray(model.mesh.normals.slice(0, 3), model.mesh.normals.slice(3, 6));
+    expect(Math.hypot(...model.mesh.normals.slice(27, 30).map((n, axis) => n - model.mesh.normals[30 + axis]))).toBeGreaterThan(.01);
+  });
+  it('imports GLB hierarchies beyond the former node-count and depth limits', async () => {
+    const bytes = glb({ json: doc => {
+      const meshNode = doc.nodes[0];
+      doc.nodes = Array.from({ length: 4097 }, (_, i) => i < 299 ? { children: [i + 1] } : i === 299 ? meshNode : {});
+    } });
+    const model = await importSurface(file('hierarchy.glb', bytes));
+    expect(model.mesh.positions).toHaveLength(9);
+    closeArray(model.mesh.positions, [10, -30, 20, 2010, -30, 20, 10, -30, 3020]);
+  });
   it('keeps outward winding under mirrored GLB node transforms', async () => {
     const model = await importSurface(file('mirror.glb', glb({ scale: [-2, 3, 4], normals: [0, 0, 1, 0, 0, 1, 0, 0, 1] })));
     closeArray(model.mesh.positions, [10, -30, 20, 10, -30, 3020, -1990, -30, 20]);
@@ -81,7 +133,7 @@ describe('self-contained workpiece import', () => {
     const separate = await importSurface(file('contact.stl', stl([[0, 0, 0, 10, 0, 0, 0, 10, 0], [0, 0, 0, -10, 0, 0, 0, -10, 2]])));
     closeArray(separate.mesh.normals.slice(0, 3), [0, 0, 1]); expect(separate.mesh.normals[10]).toBeGreaterThan(.1);
   });
-  it('rejects malformed, degenerate, animated, unsupported and oversized inputs without partial assets', async () => {
+  it('rejects malformed, degenerate, animated and unsupported inputs without partial assets', async () => {
     await expect(importSurface(file('bad.obj', 'v 0 0 0\nf 1 1 1'))).rejects.toThrow(/退化/);
     await expect(importSurface(file('bad.obj', 'v 0 0 NaN\nv 1 0 0\nv 0 1 0\nf 1 2 3'))).rejects.toThrow(/坐标|无效/);
     await expect(importSurface(file('bad.obj', triangle.replace('f 1 2 3', 'f 1 2 100')))).rejects.toThrow(/坐标|无效/);
@@ -90,8 +142,28 @@ describe('self-contained workpiece import', () => {
     await expect(importSurface(file('cycle.glb', glb({ json: doc => { doc.nodes[0].children = [0]; } })))).rejects.toThrow(/循环/);
     await expect(importSurface(file('primitive.glb', glb({ json: doc => { doc.meshes[0].primitives[0].mode = 1; } })))).rejects.toThrow(/三角/);
     await expect(importSurface(file('plate.step', triangle))).rejects.toThrow(/STL/);
-    const read = vi.fn(); await expect(importSurface({ name: 'large.stl', size: SURFACE_LIMITS.fileBytes + 1, arrayBuffer: read })).rejects.toThrow(/20 MiB/); expect(read).not.toHaveBeenCalled();
-    await expect(importSurface(file('many.obj', 'v 0 0 0\nf ' + '1 '.repeat(SURFACE_LIMITS.triangles + 3)))).rejects.toThrow(/100000/);
+    await expect(importSurface(file('empty.stl', new ArrayBuffer(0)))).rejects.toThrow(/不能为空/);
+    await expect(importSurface({ name: 'short.obj', size: 10, arrayBuffer: async () => new ArrayBuffer(9) })).rejects.toThrow(/完整读取/);
+  });
+  it.each(['binary STL', 'ASCII STL', 'OBJ', 'GLB'])('imports %s above 100,000 triangles without simplifying the mesh', async format => {
+    const count = 100_001, face = [0, 0, 0, 10, 0, 0, 0, 10, 0];
+    let input: SurfaceImportFile;
+    if (format === 'binary STL') input = file('dense.stl', stl(Array.from({ length: count }, () => face)));
+    else if (format === 'ASCII STL') input = file('dense.stl', 'solid dense\n' + 'facet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 10 0 0\nvertex 0 10 0\nendloop\nendfacet\n'.repeat(count) + 'endsolid dense\n');
+    else if (format === 'OBJ') input = file('dense.obj', 'v 0 0 0\nv 10 0 0\nv 0 10 0\n' + 'f 1 2 3\n'.repeat(count));
+    else input = file('dense.glb', glb({ positions: Array.from({ length: count * 9 }, (_, i) => face[i % 9]) }));
+    const model = await importSurface(input);
+    expect(model.mesh.positions).toHaveLength(count * 9);
+    expect(model.mesh.normals).toHaveLength(count * 9);
+    expect(model.mesh.positions.slice(-9)).toEqual(model.mesh.positions.slice(0, 9));
+    expect(evaluateSurfaceAnchor(model, { triangleIndex: count - 1, barycentric: [1, 0, 0] }).position).toEqual(model.mesh.positions.slice(0, 3));
+  }, 30_000);
+  it('imports files above 20 MiB and convex polygons above 256 vertices', async () => {
+    const large = file('large.obj', triangle + '#' + ' '.repeat(20 * 1024 * 1024));
+    expect((await importSurface(large)).mesh.positions).toHaveLength(9);
+    const count = 300, vertices = Array.from({ length: count }, (_, i) => `v ${10 * Math.cos(i * 2 * Math.PI / count)} ${10 * Math.sin(i * 2 * Math.PI / count)} 0`);
+    const polygon = vertices.join('\n') + '\nf ' + Array.from({ length: count }, (_, i) => i + 1).join(' ');
+    expect((await importSurface(file('polygon.obj', polygon))).mesh.positions).toHaveLength((count - 2) * 9);
   });
   it('cancels before reading and after an asynchronous file read', async () => {
     const controller = new AbortController(); controller.abort(); const read = vi.fn();

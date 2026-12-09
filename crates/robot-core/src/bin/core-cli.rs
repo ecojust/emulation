@@ -1,6 +1,7 @@
 //! JSON-lines diagnostic executable. This is a test/benchmark bridge, not a desktop sidecar.
 use emulation_core::{
     collision::{check_collisions, CollisionRequest},
+    path_collision::{check_path_collisions, PathCollisionRequest},
     endpoint_inspection::{inspect_endpoint, EndpointInspectionRequest},
     generic_endpoint_inspection::{inspect_generic_endpoint, GenericEndpointRequest},
     generic_kinematics::{forward_generic_kinematics, GenericChain},
@@ -10,6 +11,7 @@ use emulation_core::{
     kinematics, model, planner,
     pendant_jog::{jog_step, JogRequest},
     surface::{plan_surface, SurfaceRequest},
+    projection::{plan_projection, ProjectionRequest},
     types::{JointAngles, PlanRequest, Pose},
 };
 use serde::Deserialize;
@@ -37,6 +39,7 @@ enum Command {
     Collision {
         request: CollisionRequest,
     },
+    PathCollisions { request: PathCollisionRequest },
     Inspect {
         request: EndpointInspectionRequest,
     },
@@ -50,6 +53,7 @@ enum Command {
     Surface {
         request: SurfaceRequest,
     },
+    Projection { request: ProjectionRequest },
     PendantJog { request: JogRequest },
     GenericInspect {
         request: GenericEndpointRequest,
@@ -85,6 +89,10 @@ fn execute(command: Command) -> Result<Value, String> {
             serde_json::to_value(check_collisions(&request, &AtomicBool::new(false))?)
                 .map_err(|e| e.to_string())
         }
+        Command::PathCollisions { request } => {
+            serde_json::to_value(check_path_collisions(&request, None, &AtomicBool::new(false))?)
+                .map_err(|e| e.to_string())
+        }
         Command::Inspect { request } => {
             serde_json::to_value(inspect_endpoint(&request)?).map_err(|e| e.to_string())
         }
@@ -95,6 +103,9 @@ fn execute(command: Command) -> Result<Value, String> {
         Command::Surface { request } => {
             serde_json::to_value(plan_surface(&request, &AtomicBool::new(false)))
                 .map_err(|e| e.to_string())
+        }
+        Command::Projection { request } => {
+            serde_json::to_value(plan_projection(&request, &AtomicBool::new(false))).map_err(|e| e.to_string())
         }
         Command::PendantJog { request } => {
             serde_json::to_value(jog_step(&request, &AtomicBool::new(false))).map_err(|e| e.to_string())
