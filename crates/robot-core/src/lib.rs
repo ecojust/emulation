@@ -1,5 +1,6 @@
 //! Portable native computation. No GUI, WebView, filesystem or device connection.
 pub mod collision;
+pub mod path_collision;
 pub mod generic_collision;
 pub mod configuration;
 pub mod endpoint_inspection;

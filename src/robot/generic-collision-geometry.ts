@@ -70,7 +70,7 @@ export function buildGenericCollisionModel(modelId: string, files: ReadonlyMap<s
   } catch (error) { for (const mesh of meshes) mesh.geometry.dispose(); throw error; }
 }
 const cache = new Map<string, Promise<GenericCollisionModel>>();
-async function loadModel(modelId: string): Promise<GenericCollisionModel> {
+export async function loadGenericCollisionModel(modelId: string): Promise<GenericCollisionModel> {
   let value = cache.get(modelId);
   if (!value) {
     genericCollisionDescriptor(modelId);
@@ -82,7 +82,7 @@ async function loadModel(modelId: string): Promise<GenericCollisionModel> {
 }
 export async function checkGenericCollisionReference(request: GenericCollisionRequest, supplied?: GenericCollisionModel): Promise<CollisionResult[]> {
   validateGenericCollisionRequest(request);
-  const model = supplied ?? await loadModel(request.modelId);
+  const model = supplied ?? await loadGenericCollisionModel(request.modelId);
   if (model.descriptor.modelId !== request.modelId) throw new Error('网格缓存型号不匹配。');
   return request.solutions.map(row => {
     const frames = genericCollisionTransforms(request.modelId, row.joints, request.basePose), hits = new Set<number>(), unknowns = new Set<number>();

@@ -16,6 +16,7 @@ import { solveGenericPoseMotion } from './generic-pose-motion';
 import { checkGenericCollisions, genericCollisionParts } from './generic-collision';
 import { listModelCache, loadCatalogModel, MODEL_CATALOG } from '../catalog/client';
 import { generateSurfacePath, type SurfaceRequest } from '../surface/generate';
+import { checkPathCollisions, type PathCollisionRequest } from './path-collision';
 
 let started = false;
 type DiagnosticsWindow = Window & {
@@ -227,6 +228,32 @@ export async function runNativeUiSmoke(request: PlanRequest, show: (result: Plan
       || meshResult.zones.length !== 2 || meshResult.zones[0].zoneId !== 'surface' || meshResult.zones[1].zoneId !== 'contained'
       || meshResult.zones.some(zone => zone.collidingLinks.length !== 1 || zone.collidingLinks[0] !== 0 || zone.uncertainLinks.length)) throw new Error('Native triangle/containment inspection IPC failed real STL cases');
     nativeEvidence.meshCases = ['empty-corner-clear', 'surface-hit', 'contained-hit'];
+    stage = 'path-collision-native-abb';
+    // Exercise the production client through the installed WebView command.
+    // A single real triangle crosses the pinned base mesh; the same triangle
+    // moved far away must clear every supplied sample under a rotated base.
+    const pathCollisionController = new AbortController();
+    const pathCollisionDeadline = setTimeout(() => pathCollisionController.abort(), 15_000);
+    try {
+      const basePose: Pose = { position: [230, -80, 65], orientation: [Math.SQRT1_2, 0, Math.SQRT1_2, 0] };
+      const pathCollisionRequest: PathCollisionRequest = {
+        modelId: request.modelId, basePose,
+        surfaces: [{ id: 'installed-path-fixture', positions: [-300, -300, 40, 300, -300, 40, 0, 300, 40], pose: structuredClone(basePose) }],
+        samples: [[0, 0, 0, 0, 0, 0], [0, 10, -10, 0, 10, 0]],
+      };
+      const snapshot = JSON.stringify(pathCollisionRequest);
+      const contact = await checkPathCollisions(pathCollisionRequest, pathCollisionController.signal);
+      const distantRequest = structuredClone(pathCollisionRequest);
+      distantRequest.surfaces[0].pose.position = [50_000, 50_000, 50_000];
+      const distant = await checkPathCollisions(distantRequest, pathCollisionController.signal);
+      if (contact.status !== 'collision' || contact.sampleIndex !== 0 || contact.linkIndex !== 0
+        || contact.surfaceId !== 'installed-path-fixture' || contact.checkedSamples !== 0
+        || distant.status !== 'clear' || distant.checkedSamples !== 2 || distant.sampleIndex !== null
+        || distant.surfaceId !== null || distant.linkIndex !== null || JSON.stringify(pathCollisionRequest) !== snapshot) {
+        throw new Error('Installed model path collision IPC did not distinguish real triangle contact from fully checked distant poses');
+      }
+      nativeEvidence.pathCollision = { modelId: request.modelId, contact, distant, rotatedBase: true, inputPreserved: true };
+    } finally { clearTimeout(pathCollisionDeadline); }
     stage = 'surface-generator';
     // Use the production client and installed Tauri command, then check the
     // simple plane independently of the generator's own reported metrics.
@@ -538,6 +565,21 @@ export async function runNativeUiSmoke(request: PlanRequest, show: (result: Plan
       if (meshHit[0]?.collidingLinks.length !== genericCollisionParts(entry.id).length || meshHit[0].uncertainLinks.length
         || meshClear[0]?.collidingLinks.length || meshClear[0]?.uncertainLinks.length || meshClear[0]?.zones.length) throw new Error('Native GP7 verified mesh collision did not distinguish enclosed and distant zones');
       nativeEvidence.genericMesh = { hitParts: meshHit[0].collidingLinks.length, distantClear: true };
+      stage = 'generic-path-collision';
+      // Reuse the downloaded and verified GP7 cache through the new command's
+      // generic branch; an endpoint command succeeding alone cannot prove this.
+      const genericPathRequest: PathCollisionRequest = {
+        modelId: entry.id, basePose,
+        samples: [genericRequest.startJoints, genericRequest.targetJoints],
+        surfaces: [{ id: 'installed-gp7-path-fixture', positions: [-300, -300, 40, 300, -300, 40, 0, 300, 40],
+          pose: { position: [100_000, 100_000, 100_000], orientation: [1, 0, 0, 0] } }],
+      };
+      const genericPathSnapshot = JSON.stringify(genericPathRequest);
+      const genericPathClear = await checkPathCollisions(genericPathRequest, controller.signal);
+      if (genericPathClear.status !== 'clear' || genericPathClear.checkedSamples !== 2 || genericPathClear.sampleIndex !== null
+        || genericPathClear.surfaceId !== null || genericPathClear.linkIndex !== null
+        || JSON.stringify(genericPathRequest) !== genericPathSnapshot) throw new Error('Installed GP7 path collision IPC did not completely check the cached robot meshes');
+      nativeEvidence.genericPathCollision = { modelId: entry.id, distant: genericPathClear, inputPreserved: true };
 
       const activeGl = document.querySelector<HTMLCanvasElement>('.robot-scene canvas')?.getContext('webgl2');
       if (!activeGl || activeGl.isContextLost()) throw new Error('WebGL2 was lost after opening the GP7 project');
@@ -588,7 +630,7 @@ export async function runNativeUiSmoke(request: PlanRequest, show: (result: Plan
     moduleOptions().find(option => option.dataset.sourceFileId === moduleId)!.click();
     await waitForUi(() => /\bMoveL\b/.test(document.querySelector('.robot-code-workspace .cm-content')?.textContent ?? ''), 'Installed project source content was not restored');
     nativeEvidence.project = { id: projectId, previousProjectId: abbProjectId, actualCover: [cover.naturalWidth, cover.naturalHeight], coverColors: colors.size, restoredModel: 'yaskawa-gp7', restoredJoints: savedJoints, previousModelSourcePreserved: true };
-    await invoke('ui_smoke_report', { success: true, detail: JSON.stringify({ message: 'Installed offline language worker, Path context-run and module workflow, WebView, native ABB/GP7 motion, framed TCP Jog, endpoint/mesh/surface IPC, project cover and persistence, packaged meshes, verified GP7 download, asset protocol, URDF rendering and cache reuse passed', stage, nativeEvidence, catalogEvidence, ...snapshot(resources) }) });
+    await invoke('ui_smoke_report', { success: true, detail: JSON.stringify({ message: 'Installed offline language worker, Path context-run and module workflow, WebView, native ABB/GP7 motion, framed TCP Jog, endpoint/mesh/surface and selected-model path collision IPC, project cover and persistence, packaged meshes, verified GP7 download, asset protocol, URDF rendering and cache reuse passed', stage, nativeEvidence, catalogEvidence, ...snapshot(resources) }) });
   } catch (cause) {
     await invoke('ui_smoke_report', { success: false, detail: JSON.stringify({ message: cause instanceof Error ? cause.message : String(cause), stage, nativeEvidence, catalogEvidence, ...snapshot(resources), errors }) });
   }
