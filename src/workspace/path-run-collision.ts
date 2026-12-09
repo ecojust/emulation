@@ -11,7 +11,7 @@ const abort = (signal: AbortSignal) => { if (signal.aborted) throw new DOMExcept
 
 export function pathCollisionSelectionReason(path: ProgramPath, surfaces: readonly SceneSurface[]): string | null {
   const selection = getPathCollisionSettings(path);
-  return (selection.robot || Boolean(path.planning)) && selection.surfaceIds.some(id => !surfaces.some(surface => surface.id === id))
+  return (selection.robot || selection.tool === true) && selection.surfaceIds.some(id => !surfaces.some(surface => surface.id === id))
     ? '所选碰撞模型已删除，请取消勾选后再运行。' : null;
 }
 

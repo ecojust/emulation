@@ -52,7 +52,7 @@ fn request() -> GrindingRequest {
         clearance_mm: 1.,
         speed_mm_per_second: 100.,
         allow_detours: true,
-        auto_adjust: false, check_robot: true, collision_meshes: vec![],
+        auto_adjust: false, check_robot: true, check_tool: false, collision_meshes: vec![],
     }
 }
 fn success(request: &GrindingRequest) -> GrindingSuccess {
@@ -576,7 +576,7 @@ fn auto_adjust_changes_the_whole_path_branch_to_avoid_robot_collision() {
 
 #[test]
 fn auto_adjust_roll_rescues_fifteen_colliding_offset_tool_targets() {
-    let mut r=request();r.auto_adjust=true;r.orientation=None;r.allow_detours=false;r.check_robot=false;r.clearance_mm=0.;
+    let mut r=request();r.auto_adjust=true;r.orientation=None;r.allow_detours=false;r.check_robot=false;r.check_tool=true;r.clearance_mm=0.;
     r.tool_pose=Pose {position:[80.,0.,20.],..ID};
     let model=get_robot_model("irb1100-4-0.58").unwrap();
     r.targets=(0..15).map(|i|multiply(forward_kinematics(&model,&[i as f64/4.,20.,-30.,0.,40.,0.]).unwrap().pose,r.tool_pose)).collect();
@@ -596,5 +596,19 @@ fn auto_adjust_roll_rescues_fifteen_colliding_offset_tool_targets() {
 fn disabling_imported_robot_collision_keeps_robot_exclusion_zone_checks() {
     let mut r=request();r.check_robot=false;
     r.zones=vec![CollisionZone {id:"base-zone".into(),enabled:true,center_mm:[0.;3],size_mm:[100.;3]}];
+    assert_eq!(failure(&r).code,"collision");
+}
+
+#[test]
+fn imported_tool_envelope_is_opt_in_for_processing_contact() {
+    let mut r=request();r.orientation=None;r.check_robot=true;r.clearance_mm=0.;r.tool_pose=Pose {position:[0.,0.,100.],..ID};
+    let model=get_robot_model("irb1100-4-0.58").unwrap();
+    let pose=multiply(forward_kinematics(&model,&READY).unwrap().pose,r.tool_pose);
+    r.targets=vec![pose,pose];
+    let [x,y,z]=pose.position;
+    r.collision_meshes=vec![emulation_core::grinding_collision::GrindingCollisionMesh {id:"contact-plane".into(),positions:vec![x-2.,y-2.,z,x+2.,y-2.,z,x,y+2.,z]}];
+    assert!(!r.check_tool);
+    success(&r);
+    r.check_tool=true;
     assert_eq!(failure(&r).code,"collision");
 }

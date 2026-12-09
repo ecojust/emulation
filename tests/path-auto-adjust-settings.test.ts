@@ -53,6 +53,14 @@ describe('Path collision element selection', () => {
     expect(() => validatePathCollisionSelection({ robot: true, surfaceIds: ['mesh', 'mesh'] })).toThrow();
     expect(() => validatePathCollisionSelection({ robot: 'yes', surfaceIds: [] })).toThrow();
   });
+  it('prepares meshes only for enabled bodies and retains missing-reference errors for tool-only checks', () => {
+    expect(pathCollisionMeshes({ robot: false, surfaceIds: ['missing'] }, [])).toEqual([]);
+    expect(pathCollisionMeshes({ robot: false, tool: false, surfaceIds: ['missing'] }, [])).toEqual([]);
+    expect(() => pathCollisionMeshes({ robot: false, tool: true, surfaceIds: ['missing'] }, [])).toThrow('已删除');
+    expect(pathCollisionMeshes({ robot: false, tool: true, surfaceIds: ['mesh'] }, [mesh()])).toHaveLength(1);
+    const result = applyAutoAdjustedPath(ordinary(), 'path', [rolled(sample(10)), rolled(sample(20))], planning, { ...selection, tool: true });
+    expect(result.program.paths[0].collision).toEqual({ ...selection, tool: true });
+  });
   it('persists selection and protects stored nested settings against caller mutation', () => {
     const mutable = structuredClone(selection), before = ordinary();
     const result = applyAutoAdjustedPath(before, 'path', [rolled(sample(10)), rolled(sample(20))], planning, mutable);

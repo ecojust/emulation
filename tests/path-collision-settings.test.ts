@@ -53,6 +53,22 @@ describe('per-Path collision participant settings', () => {
     expect(collision(setPathCollision(changed, 'path', { robot: false, surfaceIds: [] }))).toEqual({ robot: false, surfaceIds: [] });
   });
 
+  it('keeps tool checks opt-in and persists an independent tool selection', () => {
+    expect(validatePathCollisionSettings(settings)).not.toHaveProperty('tool');
+    const before = configured(), selected = { ...settings, tool: true };
+    const withTool = setPathCollision(before, 'path', selected);
+    expect(withTool.revision).toBe(before.revision + 1);
+    expect(collision(withTool)).toEqual(selected);
+    expect(collision(roundtrip(withTool))).toEqual(selected);
+    expect(setPathCollision(withTool, 'path', selected)).toBe(withTool);
+    const disabled = setPathCollision(withTool, 'path', settings);
+    expect(disabled.revision).toBe(withTool.revision + 1);
+    expect(collision(disabled)).toEqual(settings);
+    expect(setPathCollision(disabled, 'path', { ...settings, tool: false })).toBe(disabled);
+    expect(() => validatePathCollisionSettings({ ...settings, tool: 'true' })).toThrow('碰撞检测');
+    expect(() => validatePathCollisionSettings({ ...settings, tool: null })).toThrow('碰撞检测');
+  });
+
   it('rejects invalid switches, malformed IDs and duplicates without imposing a surface count limit', () => {
     for (const input of [null, [], {}, { robot: 1, surfaceIds: [] }, { robot: true, surfaceIds: null },
       ...['', ' ', 'a'.repeat(129), '__proto__', 'constructor', 'prototype', 'bad\nname', 7].map(id => ({ robot: false, surfaceIds: [id] })),

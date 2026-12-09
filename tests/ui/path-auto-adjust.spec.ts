@@ -50,6 +50,7 @@ test('one-click auto adjustment atomically applies targets with continuous robco
   await importPlane(page, 'far-obstacle', { position: [5000, 0, 0], orientation: [1, 0, 0, 0] });
   await selectPath(page, point.pathId);
   const collisionInspector = page.getByRole('group', { name: '碰撞检测对象', exact: true });
+  await expect(collisionInspector.getByRole('checkbox', { name: '工具与模型', exact: true })).not.toBeChecked();
   await collisionInspector.getByRole('checkbox', { name: '机器人', exact: true }).uncheck();
   await collisionInspector.getByRole('checkbox', { name: /^检测模型 far-obstacle/ }).check();
   const next = [...originalJoints] as JointAngles; next[0] += 1; next[5] += 3;
@@ -57,12 +58,15 @@ test('one-click auto adjustment atomically applies targets with continuous robco
   await openPlanner(page, point.pathId, targets);
   await expect(planner(page).getByRole('checkbox', { name: '检查机器人包络', exact: true })).not.toBeChecked();
   await expect(planner(page).getByRole('checkbox', { name: /^碰撞模型 far-obstacle/ })).toBeChecked();
+  await expect(planner(page).getByRole('checkbox', { name: '工具与模型', exact: true })).not.toBeChecked();
   await planner(page).getByRole('checkbox', { name: '检查机器人包络', exact: true }).check();
+  await planner(page).getByRole('checkbox', { name: '工具与模型', exact: true }).check();
   await planner(page).getByRole('button', { name: '一键自动规划并应用', exact: true }).click();
   await expect(planner(page)).toHaveCount(0, { timeout: 90_000 });
   await selectPath(page, point.pathId);
   await expect(collisionInspector.getByRole('checkbox', { name: '机器人', exact: true })).toBeChecked();
   await expect(collisionInspector.getByRole('checkbox', { name: /^检测模型 far-obstacle/ })).toBeChecked();
+  await expect(collisionInspector.getByRole('checkbox', { name: '工具与模型', exact: true })).toBeChecked();
   await expect(pathPoints(page, point.pathId)).toHaveCount(2);
   await expect.poll(async () => (await renderedPoints(page, point.pathId)).length).toBe(2);
   const poses = await renderedPoints(page, point.pathId);
@@ -85,6 +89,7 @@ test('one-click auto adjustment atomically applies targets with continuous robco
   await openPlanner(page, point.pathId);
   await expect(planner(page).getByRole('checkbox', { name: '检查机器人包络', exact: true })).toBeChecked();
   await expect(planner(page).getByRole('checkbox', { name: /^碰撞模型 far-obstacle/ })).toBeChecked();
+  await expect(planner(page).getByRole('checkbox', { name: '工具与模型', exact: true })).toBeChecked();
   await planner(page).getByRole('button', { name: '关闭路径规划', exact: true }).click();
   await runPathFromMenu(page, point.pathId);
   await expect(page.locator('[data-run-phase]')).toHaveAttribute('data-run-phase', 'complete', { timeout: 30_000 });
@@ -106,6 +111,8 @@ test('selected imported triangles at the TCP reject auto adjustment without chan
   await importPlane(page, 'blocking-surface', originalPose);
   await openPlanner(page, point.pathId, [originalPose, { ...originalPose, position: [originalPose.position[0] + 1, originalPose.position[1], originalPose.position[2]] }]);
   await planner(page).getByRole('checkbox', { name: /^碰撞模型 blocking-surface/ }).check();
+  await planner(page).getByRole('checkbox', { name: '检查机器人包络', exact: true }).uncheck();
+  await planner(page).getByRole('checkbox', { name: '工具与模型', exact: true }).check();
   await planner(page).getByRole('button', { name: '一键自动规划并应用', exact: true }).click();
   await expect(result(page)).toHaveAttribute('data-grinding-status', 'failure', { timeout: 90_000 });
   await expect(planner(page)).toBeVisible();

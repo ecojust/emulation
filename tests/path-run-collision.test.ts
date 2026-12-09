@@ -52,7 +52,7 @@ describe('selected model preflight before Path playback', () => {
   it('requires missing tool collision models even when the planned robot pair is unchecked', () => {
     const selected = { ...path, collision: { robot: false, surfaceIds: ['part'] } };
     expect(pathCollisionSelectionReason(selected, [])).toBeNull();
-    expect(pathCollisionSelectionReason({ ...selected, planning: { kind: 'grinding', clearanceMm: 0, autoAdjust: true } }, [])).toContain('已删除');
+    expect(pathCollisionSelectionReason({ ...selected, collision: { ...selected.collision, tool: true }, planning: { kind: 'grinding', clearanceMm: 0, autoAdjust: true } }, [])).toContain('已删除');
   });
   it('sends at most 256 samples per batch without skipping endpoints', async () => {
     const values: number[] = [], counts: number[] = [];

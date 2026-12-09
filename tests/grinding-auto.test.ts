@@ -36,7 +36,7 @@ it.each([['reference',planGrindingReference],['native',native]] as const)('%s re
 it('cancels auto search atomically',()=>{const result=planGrindingReference(request(),()=>true);expect(result).toMatchObject({status:'failure',code:'cancelled'});expect(result).not.toHaveProperty('path');});
 
 it.each([['reference',planGrindingReference],['native',native]] as const)('%s rotates local Z to rescue a 15-point colliding path with one continuous configuration',(_,plan)=>{
-  const input=request();input.startJoints=[0,20,-30,0,40,0];input.toolPose={position:[80,0,20],orientation:[1,0,0,0]};input.checkRobot=false;
+  const input=request();input.startJoints=[0,20,-30,0,40,0];input.toolPose={position:[80,0,20],orientation:[1,0,0,0]};input.checkRobot=false;input.checkTool=true;
   input.targets=Array.from({length:15},(_,i)=>composePose(forwardKinematics(model,[i/4,20,-30,0,40,0] as JointAngles).pose,input.toolPose));
   const originalFlange=forwardKinematics(model,input.startJoints).pose.position;
   const corners=[[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]];
@@ -62,4 +62,13 @@ it.each([['reference',planGrindingReference],['native',native]] as const)('%s ke
   const input=request();input.autoAdjust=false;input.startJoints=[0,20,-30,0,40,0];input.checkRobot=false;
   input.zones=[{id:'base-zone',enabled:true,centerMm:[0,0,0],sizeMm:[100,100,100]}];
   expect(plan(input)).toMatchObject({status:'failure',code:'collision'});
+});
+
+it.each([['reference',planGrindingReference],['native',native]] as const)('%s makes imported tool-envelope collision opt-in for processing contact',(_,plan)=>{
+  const input=request();input.autoAdjust=false;input.startJoints=[0,20,-30,0,40,0];input.checkRobot=true;input.toolPose={position:[0,0,100],orientation:[1,0,0,0]};
+  const pose=composePose(forwardKinematics(model,input.startJoints).pose,input.toolPose);input.targets=[pose,pose];
+  const [x,y,z]=pose.position;
+  input.collisionMeshes=[{id:'contact-plane',positions:[x-2,y-2,z,x+2,y-2,z,x,y+2,z]}];
+  expect(plan(input).status).toBe('success');
+  expect(plan({...input,checkTool:true})).toMatchObject({status:'failure',code:'collision'});
 });

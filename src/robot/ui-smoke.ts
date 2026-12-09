@@ -333,7 +333,7 @@ export async function runNativeUiSmoke(request: PlanRequest, show: (result: Plan
     const autoFlange=forwardKinematics(getRobotModel(request.modelId),autoSeed).pose.position;
     const autoCorners=[[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]];
     const autoFaces=[[0,2,1],[0,3,2],[4,5,6],[4,6,7],[0,1,5],[0,5,4],[1,2,6],[1,6,5],[2,3,7],[2,7,6],[3,0,4],[3,4,7]];
-    const autoRequest:GrindingRequest={...grindingRequest,autoAdjust:true,checkRobot:false,orientation:null,
+    const autoRequest:GrindingRequest={...grindingRequest,autoAdjust:true,checkRobot:false,checkTool:true,orientation:null,
       basePose:{position:[0,0,0],orientation:[1,0,0,0]},toolPose:autoTool,startJoints:autoSeed,clearanceMm:0,
       targets:[0,0.25,0.5].map(q1=>composePose(forwardKinematics(getRobotModel(request.modelId),[q1,20,-30,0,40,0]).pose,autoTool)),
       zones:[],collisionMeshes:[{id:'auto-roll-obstacle',positions:autoFaces.flatMap(face=>face.flatMap(index=>autoCorners[index].map((v,axis)=>autoFlange[axis]+2*v)))}],allowDetours:false};

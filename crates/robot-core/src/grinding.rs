@@ -78,6 +78,8 @@ pub struct GrindingRequest {
     #[serde(default = "default_detours")]
     pub check_robot: bool,
     #[serde(default)]
+    pub check_tool: bool,
+    #[serde(default)]
     pub collision_meshes: Vec<crate::grinding_collision::GrindingCollisionMesh>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -574,7 +576,10 @@ impl<'a> Context<'a> {
                 }
             }
         }
-        let mesh_boxes = if self.request.check_robot { boxes } else { &boxes[boxes.len().saturating_sub(1)..] };
+        let tool_index = boxes.len().saturating_sub(1);
+        let first = if self.request.check_robot { 0 } else { tool_index };
+        let end = if self.request.check_tool { boxes.len() } else { tool_index };
+        let mesh_boxes = &boxes[first..end];
         self.collision.clear(mesh_boxes,padding,cancel).map_err(|m| fail(if m.contains("已取消") {"cancelled"} else {"invalid_input"}, &m))
     }
     /// L*sum(|dq|)/2 bounds every point's displacement from the midpoint of a
@@ -1259,7 +1264,7 @@ pub(crate) fn pendant_step<F: FnMut() -> bool>(
         targets: vec![Pose { position: [0.; 3], orientation: [1., 0., 0., 0.] }],
         orientation: None, zones: request.zones.clone(), clearance_mm: 0.,
         speed_mm_per_second: (100. * request.speed_scale).max(1.), allow_detours: false,
-        auto_adjust: false, check_robot: true, collision_meshes: vec![],
+        auto_adjust: false, check_robot: true, check_tool: false, collision_meshes: vec![],
     };
     let mut context = Context::new(&context_request, cancel)?;
     let origin = context.tcp(&request.start_joints, cancel)?;

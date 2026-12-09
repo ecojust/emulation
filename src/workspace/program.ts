@@ -205,7 +205,7 @@ export function setPathCollision(program: RobotProgram, pathId: string, settings
   const path = program.paths.find(item => item.id === pathId);
   if (!path) throw new Error('Path已不存在。');
   const collision = validatePathCollisionSettings(settings), previous = getPathCollisionSettings(path);
-  if (previous.robot === collision.robot && previous.surfaceIds.length === collision.surfaceIds.length
+  if (previous.robot === collision.robot && Boolean(previous.tool) === Boolean(collision.tool) && previous.surfaceIds.length === collision.surfaceIds.length
     && previous.surfaceIds.every((id, index) => id === collision.surfaceIds[index])) return program;
   return update(program, { paths: Object.freeze(program.paths.map(item => item.id === pathId
     ? pathObject(item.id, item.name, item.pointIds, item.planning, item.surface, collision) : item)) });

@@ -31,6 +31,7 @@ export function validateGrindingRequest(value: GrindingRequest): GrindingRequest
     || !Number.isFinite(value.clearanceMm) || value.clearanceMm < 0 || value.clearanceMm > 1000
     || !Number.isFinite(value.toolRadiusMm) || value.toolRadiusMm < 0 || value.toolRadiusMm > 1000) throw new Error('速度、安全间距或工具半径超出范围。');
   if (value.autoAdjust !== undefined && typeof value.autoAdjust !== 'boolean') throw new Error('自动调整选项无效。');
+  if (value.checkTool !== undefined && typeof value.checkTool !== 'boolean') throw new Error('工具碰撞选项无效。');
   if (value.checkRobot !== undefined && typeof value.checkRobot !== 'boolean') throw new Error('机器人碰撞选项无效。');
   if (value.autoAdjust && value.robot.kind !== 'abb') throw new Error('自动调整 robconf 目前仅支持 ABB。');
   if (value.autoAdjust && value.orientation != null) throw new Error('自动调整不能同时指定固定方向约束。');

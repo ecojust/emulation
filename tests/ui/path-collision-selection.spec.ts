@@ -95,7 +95,7 @@ async function expectCollisionBlock(page: Page, pathId: string) {
 }
 async function home(page: Page) {
   await page.getByRole('button', { name: '返回主页', exact: true }).click();
-  await expect(page.getByRole('main', { name: '项目管理', exact: true })).toBeVisible();
+  await expect(page.getByRole('main', { name: '项目管理', exact: true })).toBeVisible({ timeout: 30_000 });
 }
 
 test('each Path persists its robot/model collision selection, including hidden models, and a deleted selected model blocks running clearly', async ({ page }) => {

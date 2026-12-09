@@ -684,7 +684,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
       const targets = data.points.map(point => pathPointToWorld(graph, pathId, point.pose));
       const result = await planGrindingPath(makeGrindingRequest({ targets, startJoints: [...displayJoints], orientation: null,
         allowDetours: false, clearanceMm: path.planning?.clearanceMm ?? 0, speedMmPerSecond: speed,
-        checkRobot: getPathCollisionSettings(path).robot, collisionMeshes: pathCollisionMeshes(getPathCollisionSettings(path), surfacesRef.current) }), controller.signal);
+        checkRobot: getPathCollisionSettings(path).robot, checkTool: getPathCollisionSettings(path).tool === true, collisionMeshes: pathCollisionMeshes(getPathCollisionSettings(path), surfacesRef.current) }), controller.signal);
       if (controller.signal.aborted || !alive.current || context !== sceneContextRef.current) throw new Error('场景或路径已改变，本次求解已取消。');
       if (result.status !== 'success') throw new Error(result.message);
       if (result.waypoints.length !== targets.length || result.waypoints.some((point, index) => point.targetIndex !== index
@@ -904,7 +904,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
   }
   function isIdentity(pose: Pose) { return Math.hypot(...pose.position) < 1e-7 && quaternionDistanceDeg(pose.orientation, [1, 0, 0, 0]) < 1e-7; }
   function needsFramedPlanning(pathId?: string) {
-    if (!isIdentity(basePose) || !isIdentity(toolPose) || Boolean(pathId && (!isIdentity(pathWorldPose(graph, pathId)) || program.paths.find(path => path.id === pathId)?.planning || program.paths.find(path => path.id === pathId)?.surface))) return true;
+    if (!isIdentity(basePose) || !isIdentity(toolPose) || Boolean(pathId && (!isIdentity(pathWorldPose(graph, pathId)) || program.paths.find(path => path.id === pathId)?.planning || program.paths.find(path => path.id === pathId)?.collision?.tool || program.paths.find(path => path.id === pathId)?.surface))) return true;
     // Returning a frame/tool to identity does not make snapshots recorded under
     // its previous transform valid again. Check actual FK against each target.
     return Boolean(pathId && program.pointsForPath(pathId).some(point => {
@@ -956,12 +956,13 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
       const result = await planGrindingPath(makeGrindingRequest({ startJoints: start, targets: [point.pose],
         orientation: null, allowDetours: false,
         clearanceMm: path?.planning?.clearanceMm ?? 0, speedMmPerSecond: point.speedMmPerSecond,
-        checkRobot: path ? getPathCollisionSettings(path).robot : true, collisionMeshes: pathCollisionMeshes(path?.planning ? getPathCollisionSettings(path) : { robot: true, surfaceIds: [] }, surfaces) }), signal);
+        checkRobot: path?.planning ? getPathCollisionSettings(path).robot : false, checkTool: path ? getPathCollisionSettings(path).tool === true : false,
+        collisionMeshes: pathCollisionMeshes(path && (path.planning || getPathCollisionSettings(path).tool) ? getPathCollisionSettings(path) : { robot: false, surfaceIds: [] }, surfaces) }), signal);
       if (result.status !== 'success') throw new Error(result.message);
       const target = result.waypoints.at(-1)!;
       if (path?.planning?.autoAdjust && (target.joints.some((value, axis) => Math.abs(value - point.joints[axis]) > .001)
         || Boolean(point.configuration && (!target.configuration || point.configuration.some((value, axis) => value !== target.configuration![axis]))))) {
-        throw new Error('当前起点无法连续到达已规划 robtarget 配置，请先定位到路径首点或重新规划；未改写路径配置。');
+        throw new Error('当前起点无法连续到达已规划 robtarget 配置，请先将机器人关节调整为已规划首点配置或重新规划；未改写路径配置。');
       }
       return { path: result.path, durationSeconds: result.durationSeconds, resolvedTarget: { joints: target.joints, pose: target.pose } };
     }
@@ -1324,7 +1325,7 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
         if (path.surface) { const reason = surfacePathGeometryReason(path, graph, surfaces); if (reason) throw new Error(reason); }
         const { collision, ...motion } = input;
         return planGrindingPath(makeGrindingRequest({ ...motion, startJoints: [...displayJoints] as JointAngles, allowDetours: !input.autoAdjust && !path.surface,
-          checkRobot: collision.robot, collisionMeshes: pathCollisionMeshes(collision, surfaces) }), signal);
+          checkRobot: collision.robot, checkTool: collision.tool === true, collisionMeshes: pathCollisionMeshes(collision, surfaces) }), signal);
       }}
       onPreview={setPlanningPreview} onApply={applyGrindingPath} onClose={() => { setPlanningPathId(null); setPlanningPreview(null); }}/>}
     {closeState === null && objectMenu && <SceneObjectMenu x={objectMenu.x} y={objectMenu.y} trigger={objectMenu.trigger} label={objectMenu.kind === 'path' ? 'Path 右键菜单' : objectMenu.kind === 'target' ? '目标点右键菜单' : sceneRemovalLabel(objectMenu.kind).replace(/^删除/, '') + '右键菜单'} onClose={() => setObjectMenu(null)} actions={objectMenu.kind === 'path' ? [

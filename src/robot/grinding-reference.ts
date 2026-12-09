@@ -125,7 +125,9 @@ class Context {
     return boxes;
   }
   clear(boxes: LinkBoundingBox[], padding: number): boolean {
-    return this.collision.clear(this.request.checkRobot === false ? boxes.slice(-1) : boxes,padding) && boxes.every(box => !this.request.zones.some(zone => zone.enabled && intersectsDangerZone({ ...box, halfSizeMm: box.halfSizeMm.map(value => value + padding) as Vec3 }, zone)));
+    const toolIndex=boxes.length-1;
+    const meshBoxes=boxes.slice(this.request.checkRobot===false?toolIndex:0,this.request.checkTool===true?boxes.length:toolIndex);
+    return this.collision.clear(meshBoxes,padding) && boxes.every(box => !this.request.zones.some(zone => zone.enabled && intersectsDangerZone({ ...box, halfSizeMm: box.halfSizeMm.map(value => value + padding) as Vec3 }, zone)));
   }
   certify(a: JointAngles, b: JointAngles, depth = 0, expected: [Quaternion, Quaternion] | null = null) {
     this.check();
