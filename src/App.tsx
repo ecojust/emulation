@@ -594,8 +594,6 @@ function Workspace({ project, sourceRepository, onReturnHome, onSaveScene, initi
   function importSceneSurface(value: SceneSurface) {
     if (executing || sourceOperation.current || homeOperation.current || closeAttempt.current.busy) throw new Error('请等待当前操作完成后导入模型。');
     const next = validateSceneSurfaces([...surfacesRef.current, value]);
-    // Reserve space for source drafts and scene metadata rather than failing only on exit.
-    if (new TextEncoder().encode(JSON.stringify(next)).length > 48 * 1024 * 1024) throw new Error('当前项目的模型数据超过48 MiB，请精简网格后再导入。');
     setSurfaces(next); surfacesRef.current = next;
     chooseObject({ kind: 'surface', id: value.id }); setSurfaceImportOpen(false);
     setMessage('已导入 ' + value.name + '。选中左侧空 Path，即可在模型上点击添加路径点。');
