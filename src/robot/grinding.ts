@@ -14,8 +14,24 @@ function freezeProgressData<T>(value: T): T {
   return value;
 }
 
+/** Compare JSON evidence by value, independent of object key insertion order. */
+function sameProgressData(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) && Array.isArray(right) && left.length === right.length
+      && left.every((value, index) => sameProgressData(value, right[index]));
+  }
+  const a = left as Record<string, unknown>, b = right as Record<string, unknown>;
+  // Optional undefined properties disappear on the JSON wire.
+  const keys = Object.keys(a).filter(key => a[key] !== undefined);
+  return keys.length === Object.keys(b).filter(key => b[key] !== undefined).length
+    && keys.every(key => Object.hasOwn(b, key) && sameProgressData(a[key], b[key]));
+}
+
 /** One bounded, cancellable job; native IPC failures never fall back to JavaScript.
  * Progress snapshots are deeply frozen and share immutable history entries.
+ * The validated final report completes the last snapshot before resolution.
  * Consumers must clone before editing. The final result remains a normal object. */
 export function planGrindingPath(request: GrindingRequest, signal?: AbortSignal, onProgress?: (diagnostics: GrindingDiagnostics) => void): Promise<GrindingResult> {
   if (signal?.aborted) return Promise.reject(new DOMException('路径规划已取消', 'AbortError'));
@@ -68,6 +84,22 @@ export function planGrindingPath(request: GrindingRequest, signal?: AbortSignal,
       if (settled) return;
       try {
         const result = validateGrindingResult(value, validated);
+        if (onProgress && result.diagnostics) {
+          // Tauri orders Channel messages, but a large message fetch can finish
+          // after the independent command response. Join the validated terminal
+          // report here instead of assuming all deltas have already arrived.
+          const { events, ...metadata } = result.diagnostics;
+          if (hasBaseMetadata && metadata.basePose === undefined
+            || hasStrategyMetadata && metadata.autoStrategy === undefined) throw new Error('路径规划进度上下文缺失。');
+          if (progressEvents.length > events.length
+            || progressEvents.some((event, index) => !sameProgressData(event, events[index]))) {
+            throw new Error('路径规划最终记录与已收到的进度不一致。');
+          }
+          if (progressEvents.length < events.length) {
+            progressEvents.push(...freezeProgressData(structuredClone(events.slice(progressEvents.length))));
+          }
+          pendingProgress = { ...freezeProgressData(structuredClone(metadata)), events: progressEvents };
+        }
         // The last buffered decisions must be observable before completion.
         flushProgress();
         if (settled) return;

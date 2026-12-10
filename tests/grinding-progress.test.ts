@@ -20,6 +20,10 @@ function update(eventOffset: number, code = 'trial'): GrindingProgress {
     events: [{ stage: 'search', outcome: 'info', code, message: code }] } };
 }
 const finalFailure = { status: 'failure', code: 'unreachable', message: '未找到完整路径。', failedTarget: 0 };
+function failureWithDiagnostics(...chunks: GrindingProgress[]) {
+  return { ...finalFailure, diagnostics: { ...structuredClone(chunks.at(-1)!.diagnostics),
+    events: chunks.flatMap(chunk => structuredClone(chunk.diagnostics.events)) } };
+}
 let worker: { onmessage: null | ((event: MessageEvent) => void); onerror: null | (() => void); postMessage: ReturnType<typeof vi.fn>; terminate: ReturnType<typeof vi.fn> };
 let WorkerMock: ReturnType<typeof vi.fn>;
 beforeEach(() => {
@@ -148,6 +152,117 @@ describe('incremental planning progress transport', () => {
     await planGrindingPath(request());
     expect(native.channels).toHaveLength(0);
     expect(Object.keys(native.invoke.mock.calls[0][1]).sort()).toEqual(['request', 'requestId']);
+  });
+
+  it('completes frozen progress from the final response before delayed native channel fetches finish', async () => {
+    vi.useFakeTimers();
+    let finish: (result: unknown) => void = () => {};
+    native.invoke.mockImplementation(command => command === 'plan_grinding_path' ? new Promise(resolve => { finish = resolve; }) : Promise.resolve());
+    const callback = vi.fn(), pending = planGrindingPath(request(), undefined, callback), deliver = native.channels[0].onmessage;
+    const first = update(0, 'first'), tail = update(1, 'delayed');
+    deliver(first);
+    const early = callback.mock.calls[0][0] as GrindingDiagnostics;
+    const result = failureWithDiagnostics(first, tail);
+    result.diagnostics.checkedIntervals = 15;
+    const clone = vi.spyOn(globalThis, 'structuredClone');
+    finish(result); await expect(pending).resolves.toBe(result);
+    const complete = callback.mock.calls[1][0] as GrindingDiagnostics;
+    expect(complete).toEqual(result.diagnostics);
+    expect(complete.events[0]).toBe(early.events[0]);
+    expect(early.events).toHaveLength(1);
+    expect(complete.checkedIntervals).toBe(15);
+    expect(Object.isFrozen(complete)).toBe(true);
+    expect(Reflect.set(complete.events[1], 'code', 'consumer edit')).toBe(false);
+    expect(Object.isFrozen(result.diagnostics.events[1])).toBe(false);
+    expect(clone.mock.calls.filter(([value]) => Array.isArray(value)).map(([value]) => (value as unknown[]).length)).toEqual([1]);
+    result.diagnostics.events[1].code = 'result edit';
+    expect(complete.events[1].code).toBe('delayed');
+    deliver(tail); deliver({ eventOffset: -1, diagnostics: null });
+    native.channels[0].onmessage(tail);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(callback).toHaveBeenCalledTimes(2); expect(vi.getTimerCount()).toBe(0);
+    expect(WorkerMock).not.toHaveBeenCalled();
+  });
+
+  it('delivers a complete terminal snapshot when the native result arrives before the first channel message', async () => {
+    vi.useFakeTimers();
+    let finish: (result: unknown) => void = () => {};
+    native.invoke.mockImplementation(command => command === 'plan_grinding_path' ? new Promise(resolve => { finish = resolve; }) : Promise.resolve());
+    const callback = vi.fn(), pending = planGrindingPath(request(), undefined, callback), deliver = native.channels[0].onmessage;
+    const first = update(0, 'first'), result = failureWithDiagnostics(first, update(1, 'last'));
+    finish(result); await expect(pending).resolves.toBe(result);
+    expect(callback).toHaveBeenCalledTimes(1);
+    expect(callback.mock.calls[0][0]).toEqual(result.diagnostics);
+    expect(Object.isFrozen(callback.mock.calls[0][0].events[1])).toBe(true);
+    deliver(first); await vi.advanceTimersByTimeAsync(200);
+    expect(callback).toHaveBeenCalledTimes(1); expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('matches a received prefix by nested values rather than JSON object key order', async () => {
+    let finish: (result: unknown) => void = () => {};
+    native.invoke.mockImplementation(command => command === 'plan_grinding_path' ? new Promise(resolve => { finish = resolve; }) : Promise.resolve());
+    const callback = vi.fn(), input = request(), pending = planGrindingPath(input, undefined, callback);
+    const first = update(0); first.diagnostics.basePose = input.basePose;
+    first.diagnostics.events[0].toCandidate = { targetIndex: 0, candidateIndex: 0, rollDeg: 0,
+      pose: input.targets[0], joints: input.startJoints, configuration: [0, 0, 0, 0] };
+    native.channels[0].onmessage(first);
+    const result = failureWithDiagnostics(first), original = result.diagnostics.events[0];
+    const candidate = original.toCandidate!;
+    result.diagnostics.events[0] = { toCandidate: { configuration: candidate.configuration, joints: candidate.joints,
+      pose: { orientation: candidate.pose.orientation, position: candidate.pose.position }, rollDeg: candidate.rollDeg,
+      candidateIndex: candidate.candidateIndex, targetIndex: candidate.targetIndex }, targetIndex: undefined,
+      message: original.message, code: original.code, outcome: original.outcome, stage: original.stage };
+    expect(JSON.stringify(result.diagnostics.events[0])).not.toBe(JSON.stringify(first.diagnostics.events[0]));
+    finish(result); await expect(pending).resolves.toBe(result);
+    expect(callback.mock.calls[1][0].events[0]).toBe(callback.mock.calls[0][0].events[0]);
+  });
+
+  it.each(['changed', 'shortened'] as const)('rejects a %s terminal prefix without hiding previously displayed evidence', async mismatch => {
+    vi.useFakeTimers();
+    let finish: (result: unknown) => void = () => {};
+    native.invoke.mockImplementation(command => command === 'plan_grinding_path' ? new Promise(resolve => { finish = resolve; }) : Promise.resolve());
+    const callback = vi.fn(), pending = planGrindingPath(request(), undefined, callback), rejected = expect(pending).rejects.toThrow('最终记录');
+    const first = update(0, 'first'); native.channels[0].onmessage(first);
+    const result = failureWithDiagnostics(first);
+    if (mismatch === 'changed') result.diagnostics.events[0].message = 'conflicting evidence';
+    else result.diagnostics.events = [];
+    finish(result); await rejected; await vi.advanceTimersByTimeAsync(200);
+    expect(callback).toHaveBeenCalledTimes(1);
+    expect(callback.mock.calls[0][0].events[0].message).toBe('first');
+    expect(native.invoke).toHaveBeenCalledWith('cancel_motion', { requestId: native.invoke.mock.calls[0][1].requestId });
+    expect(WorkerMock).not.toHaveBeenCalled(); expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('publishes terminal metadata with no new events while retaining existing frozen history', async () => {
+    vi.useFakeTimers();
+    let finish: (result: unknown) => void = () => {};
+    native.invoke.mockImplementation(command => command === 'plan_grinding_path' ? new Promise(resolve => { finish = resolve; }) : Promise.resolve());
+    const callback = vi.fn(), pending = planGrindingPath(request(), undefined, callback);
+    const first = update(0); native.channels[0].onmessage(first);
+    const result = failureWithDiagnostics(first);
+    result.diagnostics.checkedIntervals = 42; result.diagnostics.droppedEvents = 9;
+    result.diagnostics.targets[0].attempts = 25;
+    const clone = vi.spyOn(globalThis, 'structuredClone');
+    finish(result); await pending;
+    const early = callback.mock.calls[0][0] as GrindingDiagnostics, complete = callback.mock.calls[1][0] as GrindingDiagnostics;
+    expect(complete).toEqual(result.diagnostics);
+    expect(complete.events[0]).toBe(early.events[0]);
+    expect(early.checkedIntervals).toBe(0); expect(early.targets[0].attempts).toBe(0);
+    expect(clone).toHaveBeenCalledTimes(1);
+    expect(Object.hasOwn(clone.mock.calls[0][0] as object, 'events')).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['basePose', 'autoStrategy'] as const)('rejects a terminal report that drops established %s metadata', async missing => {
+    let finish: (result: unknown) => void = () => {};
+    native.invoke.mockImplementation(command => command === 'plan_grinding_path' ? new Promise(resolve => { finish = resolve; }) : Promise.resolve());
+    const input = request(); delete input.autoStrategy;
+    const callback = vi.fn(), pending = planGrindingPath(input, undefined, callback), rejected = expect(pending).rejects.toThrow('上下文缺失');
+    const first = update(0); first.diagnostics.autoStrategy = 'global'; first.diagnostics.basePose = input.basePose;
+    native.channels[0].onmessage(first);
+    const result = failureWithDiagnostics(first); delete result.diagnostics[missing];
+    finish(result); await rejected;
+    expect(callback).toHaveBeenCalledTimes(1); expect(WorkerMock).not.toHaveBeenCalled();
   });
 
   it.each([
