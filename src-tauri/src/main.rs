@@ -331,17 +331,23 @@ async fn solve_motion(
 
 #[tauri::command]
 async fn plan_grinding_path(
+    webview: tauri::Webview,
     engine: State<'_, Arc<Engine>>,
     request_id: String,
     request: GrindingRequest,
-    on_progress: Option<tauri::ipc::Channel<GrindingProgress>>,
+    on_progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<GrindingResult, String> {
     let work = match on_progress {
-        Some(channel) => Work::GrindingWithProgress {
-            request,
-            // A closed frontend must never panic the sole numerical worker.
-            on_progress: Box::new(move |progress| { let _ = channel.send(progress); }),
-        },
+        Some(channel_id) => {
+            // Channel implements CommandArg directly, not Deserialize, so an
+            // optional channel must deserialize its ID then bind this webview.
+            let channel: tauri::ipc::Channel<GrindingProgress> = channel_id.channel_on(webview);
+            Work::GrindingWithProgress {
+                request,
+                // A closed frontend must never panic the sole numerical worker.
+                on_progress: Box::new(move |progress| { let _ = channel.send(progress); }),
+            }
+        }
         None => Work::Grinding(request),
     };
     match engine
